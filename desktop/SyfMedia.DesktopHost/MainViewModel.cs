@@ -1,5 +1,9 @@
 namespace SyfMedia.DesktopHost;
 
+/// <summary>
+/// Window-level composition. One Kotlin session serves diagnostics and the
+/// hosted Compose surface.
+/// </summary>
 public sealed class MainViewModel : ObservableObject
 {
     private int _selectedPageIndex;
@@ -34,8 +38,10 @@ public sealed class MainViewModel : ObservableObject
 
     public bool IsEngineActive => Connection.IsActive;
 
-    public Task ShutdownAsync()
+    public bool NeedsShutdown => Connection.IsActive;
+
+    public async Task ShutdownAsync()
     {
-        return Connection.ShutdownAsync();
+        await Connection.ShutdownAsync();
     }
 }

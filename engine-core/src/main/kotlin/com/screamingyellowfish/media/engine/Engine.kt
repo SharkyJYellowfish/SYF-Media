@@ -2,10 +2,12 @@ package com.screamingyellowfish.media.engine
 
 /**
  * Shared engine behavior. No Android, UI, or process-transport dependencies.
- * Source and Web Radio are tile boards. Web Radio Back pops to Source. Countries
- * still opens the unconnected-directory notice.
+ * Source and Web Radio are tile boards. Countries loads the packaged directory.
+ * A country opens an honest empty station list until lookup is connected.
  */
-class Engine {
+class Engine(
+    private val countryDirectory: CountryDirectory = ClasspathCountryDirectory(),
+) {
     private val history = ArrayDeque<AppScreen>()
     private var screen: AppScreen = sourceScreen()
 
@@ -57,13 +59,10 @@ class Engine {
     }
 
     private fun destinationFor(itemId: String): AppScreen? {
-        return when (itemId) {
-            WEB_RADIO -> webRadioMenu()
-            COUNTRIES -> AppScreen.Notice(
-                title = "Countries",
-                message = "Country directory is not connected yet.",
-                allowsBack = true,
-            )
+        return when {
+            itemId == WEB_RADIO -> webRadioMenu()
+            itemId == COUNTRIES -> countryDirectoryScreen()
+            itemId.startsWith(COUNTRY_PREFIX) -> stationDirectoryScreen(itemId)
             else -> null
         }
     }
@@ -108,6 +107,39 @@ class Engine {
         )
     }
 
+    private fun countryDirectoryScreen(): AppScreen {
+        val snapshot = countryDirectory.load()
+        val error = snapshot.error
+        if (error != null) {
+            return AppScreen.Notice(
+                title = "Countries",
+                message = error,
+                allowsBack = true,
+            )
+        }
+        return AppScreen.Menu(
+            title = "Countries",
+            allowsBack = true,
+            items = snapshot.countries.map { country ->
+                MenuItem(
+                    id = COUNTRY_PREFIX + country.code,
+                    label = country.name,
+                    enabled = true,
+                )
+            },
+        )
+    }
+
+    private fun stationDirectoryScreen(itemId: String): AppScreen {
+        val code = itemId.removePrefix(COUNTRY_PREFIX)
+        val name = countryDirectory.load().countries.firstOrNull { it.code == code }?.name ?: code
+        return AppScreen.Notice(
+            title = name,
+            message = StationDirectoryMessage,
+            allowsBack = true,
+        )
+    }
+
     private fun tile(
         id: String,
         label: String,
@@ -141,6 +173,8 @@ class Engine {
         const val PODCASTS = "podcasts"
         const val EDITORS_PICKS = "editors-picks"
         const val TOPICS = "topics"
+        const val COUNTRY_PREFIX = "country-"
+        const val StationDirectoryMessage = "Station directory is not connected yet."
     }
 }
 

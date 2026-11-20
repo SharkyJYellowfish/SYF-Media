@@ -1,8 +1,9 @@
 package com.screamingyellowfish.media.engine
 
 /**
- * Engine screens. Tiles is the 4×2 hosted display used by Source and Web Radio.
- * Menu is unused by the current browse flow. Notice is the Countries placeholder.
+ * Engine screens. Tiles is the 4×2 board for Source and Online radio.
+ * Menu is the two-column country directory. Notice is directory errors and
+ * the station-list empty state.
  */
 data class MenuItem(
     val id: String,

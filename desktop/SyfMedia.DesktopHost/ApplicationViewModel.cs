@@ -60,8 +60,9 @@ public sealed class MenuItemViewModel : ObservableObject
 }
 
 /// <summary>
-/// Presentation state for the 655×306 hosted display. Screen kind, tiles, and
-/// navigation come from the engine. Layout and artwork stay in the view.
+/// Presentation state for the 655×306 hosted display. Source tiles come from
+/// engine-core over the single Kotlin session. Web Radio is drawn in Kotlin;
+/// host Back only hides that surface so browse state survives a return to Source.
 /// </summary>
 public sealed class ApplicationViewModel : ObservableObject
 {
@@ -76,11 +77,14 @@ public sealed class ApplicationViewModel : ObservableObject
     private bool _isTiles;
     private bool _isMenu;
     private bool _isNotice;
+    private bool _isApplet;
+    private IntPtr _container;
 
     internal ApplicationViewModel(EngineConnection connection)
     {
         _connection = connection;
         BackCommand = new RelayCommand(BackAsync, () => _connection.CanSend && AllowsBack);
+        HostBackCommand = new RelayCommand(() => HideAppletAsync("host Back"), () => IsApplet);
         SettingsCommand = new RelayCommand(() => Task.CompletedTask);
         connection.Changed += OnConnectionChanged;
     }
@@ -88,6 +92,9 @@ public sealed class ApplicationViewModel : ObservableObject
     public ObservableCollection<MenuItemViewModel> Items { get; } = [];
 
     public RelayCommand BackCommand { get; }
+
+    /// <summary>Host-owned return from the applet. Lives outside the Compose surface.</summary>
+    public RelayCommand HostBackCommand { get; }
 
     public RelayCommand SettingsCommand { get; }
 
@@ -147,6 +154,27 @@ public sealed class ApplicationViewModel : ObservableObject
         private set => SetProperty(ref _isNotice, value);
     }
 
+    public bool IsApplet
+    {
+        get => _isApplet;
+        private set
+        {
+            if (SetProperty(ref _isApplet, value))
+            {
+                OnPropertyChanged(nameof(ShowSourceTiles));
+                OnPropertyChanged(nameof(ShowNotice));
+                HostBackCommand.RaiseCanExecuteChanged();
+                OnPropertyChanged(nameof(IsAppletActive));
+            }
+        }
+    }
+
+    public bool ShowSourceTiles => IsTiles && !IsApplet;
+
+    public bool ShowNotice => IsNotice && !IsApplet;
+
+    public bool IsAppletActive => IsApplet;
+
     public bool HasMessage
     {
         get => _hasMessage;
@@ -172,6 +200,8 @@ public sealed class ApplicationViewModel : ObservableObject
         await _connection.StartAsync();
         if (!_connection.IsRunning)
         {
+            _commandStatus = _connection.Status;
+            OnPropertyChanged(nameof(Status));
             return;
         }
 
@@ -181,8 +211,61 @@ public sealed class ApplicationViewModel : ObservableObject
 
     public async Task SelectAsync(string itemId)
     {
+        if (itemId == "web-radio")
+        {
+            await ShowAppletAsync();
+            return;
+        }
+
         var response = await _connection.SendAsync("select", itemId);
         Apply(response);
+    }
+
+    public async Task OnContainerReadyAsync(IntPtr container, int width, int height)
+    {
+        _container = container;
+        HostTrace.Event("host", $"applet container hwnd={container} client={width}x{height}");
+        if (IsApplet)
+        {
+            await CompleteAppletShowAsync("HwndHost container ready");
+        }
+    }
+
+    public async Task HideAppletAsync(string reason = "host Back")
+    {
+        HostTrace.Event("host", "navigation hide applet " + reason);
+        await _connection.HideSurfaceAsync(reason);
+        IsApplet = false;
+        _commandStatus = "";
+        OnPropertyChanged(nameof(Status));
+    }
+
+    private async Task ShowAppletAsync()
+    {
+        IsApplet = true;
+        _commandStatus = "";
+        OnPropertyChanged(nameof(Status));
+        if (_container == IntPtr.Zero)
+        {
+            HostTrace.Event("host", "applet surface deferred until HwndHost is sized");
+            return;
+        }
+
+        await CompleteAppletShowAsync("select Web Radio");
+    }
+
+    private async Task CompleteAppletShowAsync(string initiator)
+    {
+        var shown = await _connection.ShowSurfaceAsync(_container, initiator);
+        if (!shown)
+        {
+            IsApplet = false;
+            _commandStatus = string.IsNullOrEmpty(_connection.Status) ? "Applet embed failed" : _connection.Status;
+            OnPropertyChanged(nameof(Status));
+            return;
+        }
+
+        IsApplet = true;
     }
 
     private async Task BackAsync()
@@ -193,13 +276,18 @@ public sealed class ApplicationViewModel : ObservableObject
 
     private void Apply(ProtocolResponse? response)
     {
-        if (response?.screen is ProtocolScreen screen)
+        if (response?.screen is ProtocolScreen screen && IsHostOwnedSource(screen))
         {
             Show(screen);
         }
 
         _commandStatus = response is { success: false } ? response.message : "";
         OnPropertyChanged(nameof(Status));
+    }
+
+    private static bool IsHostOwnedSource(ProtocolScreen screen)
+    {
+        return screen.kind == "tiles" && screen.title == "Source";
     }
 
     private void Show(ProtocolScreen screen)
@@ -212,6 +300,8 @@ public sealed class ApplicationViewModel : ObservableObject
         IsTiles = screen.kind == "tiles";
         IsMenu = screen.kind == "menu";
         IsNotice = screen.kind == "notice";
+        OnPropertyChanged(nameof(ShowSourceTiles));
+        OnPropertyChanged(nameof(ShowNotice));
         Items.Clear();
         foreach (var item in screen.items ?? [])
         {
@@ -236,6 +326,11 @@ public sealed class ApplicationViewModel : ObservableObject
         }
 
         BackCommand.RaiseCanExecuteChanged();
+        if (!_connection.IsRunning && IsApplet)
+        {
+            IsApplet = false;
+        }
+
         OnPropertyChanged(nameof(Status));
     }
 }

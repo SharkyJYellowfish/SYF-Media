@@ -26,3 +26,4 @@ rootProject.name = "SYF Media"
 include(":app")
 include(":engine-core")
 include(":engine-desktop")
+include(":applet-desktop")

@@ -1,21 +1,32 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace SyfMedia.DesktopHost;
 
+/// <summary>
+/// Owns the single Kotlin desktop JVM: engine-core protocol plus the Compose
+/// applet. Handshake for process start is stderr listening; HWND ready is a
+/// stdout line. Stdout otherwise stays JSON.
+/// </summary>
 internal sealed class EngineSession : IDisposable
 {
     private static readonly TimeSpan StartupTimeout = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan StopGracePeriod = TimeSpan.FromSeconds(3);
     private static readonly Encoding Utf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+    private static readonly Regex ReadyLine = new(
+        @"^applet-desktop: ready child=(?<child>-?\d+) parent=(?<parent>-?\d+) pid=(?<pid>\d+)\s*$",
+        RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     private readonly LaunchSettings _settings;
+    private readonly int _attemptId;
     private readonly Process _process = new();
     private readonly ChildProcessJob? _job;
     private readonly string? _jobWarning;
-    private readonly TaskCompletionSource<bool> _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource<bool> _listening = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly object _gate = new();
 
     private PendingRequest? _pending;
@@ -23,35 +34,40 @@ internal sealed class EngineSession : IDisposable
     private bool _acceptUnexpectedExit;
     private bool _disposed;
 
-    private EngineSession(LaunchSettings settings, ChildProcessJob? job, string? jobWarning)
+    private EngineSession(LaunchSettings settings, int attemptId, ChildProcessJob? job, string? jobWarning)
     {
         _settings = settings;
+        _attemptId = attemptId;
         _job = job;
         _jobWarning = jobWarning;
     }
 
-    public event Action<string>? Diagnostic;
-
     public event Action<string>? ProtocolLine;
+
+    public event Action<IntPtr>? ChildReady;
 
     public event Action<int>? ExitedUnexpectedly;
 
-    public static EngineSession Create(LaunchSettings settings)
+    public IntPtr ChildHandle { get; private set; }
+
+    public int ProcessId { get; private set; }
+
+    public static EngineSession Create(LaunchSettings settings, int attemptId)
     {
         var job = ChildProcessJob.TryCreate(out var jobError);
         var warning = job is null ? jobError : null;
-        return new EngineSession(settings, job, warning);
+        return new EngineSession(settings, attemptId, job, warning);
     }
 
     public async Task StartAsync(CancellationToken cancellationToken)
     {
         if (_jobWarning is not null)
         {
-            Diagnostic?.Invoke("host: process job was not created: " + _jobWarning);
+            HostTrace.Event("host", "process job was not created: " + _jobWarning);
         }
 
         var javaExecutable = _settings.ResolvePath(_settings.JavaExecutable);
-        var libDirectory = _settings.ResolvePath(_settings.EngineLibDirectory);
+        var libDirectory = _settings.ResolvePath(_settings.AppletLibDirectory);
         if (!File.Exists(javaExecutable))
         {
             throw new EngineStartException($"Java executable was not found: {javaExecutable}");
@@ -60,18 +76,18 @@ internal sealed class EngineSession : IDisposable
         if (!Directory.Exists(libDirectory))
         {
             throw new EngineStartException(
-                $"Engine distribution was not found: {libDirectory}. Build it with gradlew :engine-desktop:installDist.");
+                $"Kotlin desktop distribution was not found: {libDirectory}. Build it with gradlew :applet-desktop:installDist.");
         }
 
         var jars = Directory.GetFiles(libDirectory, "*.jar").OrderBy(path => path, StringComparer.OrdinalIgnoreCase).ToArray();
         if (jars.Length == 0)
         {
-            throw new EngineStartException($"Engine distribution has no jars: {libDirectory}");
+            throw new EngineStartException($"Kotlin desktop distribution has no jars: {libDirectory}");
         }
 
-        if (string.IsNullOrWhiteSpace(_settings.MainClass))
+        if (string.IsNullOrWhiteSpace(_settings.AppletMainClass))
         {
-            throw new EngineStartException("Launch configuration is missing mainClass.");
+            throw new EngineStartException("Launch configuration is missing appletMainClass.");
         }
 
         var startInfo = new ProcessStartInfo
@@ -90,15 +106,19 @@ internal sealed class EngineSession : IDisposable
         startInfo.ArgumentList.Add("-Dfile.encoding=UTF-8");
         startInfo.ArgumentList.Add("-Dstdout.encoding=UTF-8");
         startInfo.ArgumentList.Add("-Dstderr.encoding=UTF-8");
+        startInfo.ArgumentList.Add("-Dsun.java2d.uiScale=1");
         startInfo.ArgumentList.Add("-cp");
         startInfo.ArgumentList.Add(string.Join(';', jars));
-        startInfo.ArgumentList.Add(_settings.MainClass);
+        startInfo.ArgumentList.Add(_settings.AppletMainClass);
+        startInfo.ArgumentList.Add("--session");
+        startInfo.ArgumentList.Add(HostTrace.SessionId);
+        startInfo.ArgumentList.Add("--attempt");
+        startInfo.ArgumentList.Add(_attemptId.ToString(CultureInfo.InvariantCulture));
         _process.StartInfo = startInfo;
         _process.EnableRaisingEvents = true;
         _process.Exited += OnProcessExited;
 
-        Diagnostic?.Invoke($"host: starting {_settings.MainClass} with {jars.Length} jars");
-        Diagnostic?.Invoke("host: java " + javaExecutable);
+        HostTrace.Event("host", $"starting {_settings.AppletMainClass} jars={jars.Length} java={javaExecutable}");
 
         try
         {
@@ -112,8 +132,10 @@ internal sealed class EngineSession : IDisposable
             throw new EngineStartException("Java failed to start: " + ex.Message, ex);
         }
 
+        ProcessId = _process.Id;
         _process.StandardInput.NewLine = "\n";
         _process.StandardInput.AutoFlush = true;
+        HostTrace.Event("host", $"process started pid={ProcessId}");
 
         if (_job is not null)
         {
@@ -123,34 +145,37 @@ internal sealed class EngineSession : IDisposable
             }
             catch (Exception ex)
             {
-                Diagnostic?.Invoke("host: could not assign the engine to a process job: " + ex.Message);
+                HostTrace.Event("host", "could not assign the Kotlin session to a process job", ex);
             }
         }
 
-        var stdoutTask = ReadStdoutAsync();
-        var stderrTask = ReadStderrAsync();
-        _ = ObserveReaderAsync(stdoutTask, "stdout");
-        _ = ObserveReaderAsync(stderrTask, "stderr");
+        _ = ObserveReaderAsync(ReadStdoutAsync(), "stdout");
+        _ = ObserveReaderAsync(ReadStderrAsync(), "stderr");
 
         var exitTask = WaitForExitSafeAsync();
-        var completed = await Task.WhenAny(_ready.Task, exitTask, Task.Delay(StartupTimeout, cancellationToken));
-        if (completed == _ready.Task && _ready.Task.IsCompletedSuccessfully)
+        var completed = await Task.WhenAny(_listening.Task, exitTask, Task.Delay(StartupTimeout, cancellationToken));
+        if (completed == _listening.Task && _listening.Task.IsCompletedSuccessfully)
         {
             _acceptUnexpectedExit = true;
+            HostTrace.Event("host", $"handshake listening accepted pid={ProcessId}");
             return;
         }
 
         if (cancellationToken.IsCancellationRequested)
         {
-            await StopAsync();
-            throw new EngineStartException("Engine startup was cancelled.");
+            await StopAsync("startup cancelled");
+            throw new EngineStartException("Kotlin session startup was cancelled.");
         }
 
-        var exitCode = _process.HasExited ? _process.ExitCode : (int?)null;
-        await StopAsync();
-        var detail = exitCode is int code
-            ? $"Engine exited during startup with code {code}."
-            : "Engine did not report that it was listening.";
+        var exitCode = SafeExitCode();
+        var outcome = _process.HasExited
+            ? $"exited before handshake code={exitCode}"
+            : "handshake timeout";
+        HostTrace.Event("host", outcome);
+        await StopAsync(outcome);
+        var detail = _process.HasExited
+            ? $"Kotlin session exited during startup with code {exitCode}."
+            : "Kotlin session did not report that it was listening.";
         throw new EngineStartException(detail);
     }
 
@@ -166,7 +191,7 @@ internal sealed class EngineSession : IDisposable
 
             if (_process.HasExited)
             {
-                throw new IOException($"Engine process has exited with code {_process.ExitCode}.");
+                throw new IOException($"Kotlin session has exited with code {SafeExitCode()}.");
             }
 
             _pending = pending;
@@ -176,9 +201,10 @@ internal sealed class EngineSession : IDisposable
         {
             await _process.StandardInput.WriteLineAsync(line.AsMemory(), cancellationToken);
         }
-        catch
+        catch (Exception ex)
         {
             ClearPending(pending);
+            HostTrace.Event("host", "stdin write failed", ex);
             throw;
         }
 
@@ -195,11 +221,12 @@ internal sealed class EngineSession : IDisposable
         }
     }
 
-    public Task StopAsync()
+    public Task StopAsync(string reason)
     {
         lock (_gate)
         {
-            _stopTask ??= StopCoreAsync();
+            HostTrace.Event("host", $"stop requested reason={reason} alreadyStopping={_stopTask is not null}");
+            _stopTask ??= StopCoreAsync(reason);
             return _stopTask;
         }
     }
@@ -222,42 +249,44 @@ internal sealed class EngineSession : IDisposable
         }
         catch (Exception ex)
         {
-            Diagnostic?.Invoke("host: failed to terminate the engine: " + ex.Message);
+            HostTrace.Event("host", "failed to terminate the Kotlin session", ex);
         }
 
         _process.Dispose();
         _job?.Dispose();
     }
 
-    private async Task StopCoreAsync()
+    private async Task StopCoreAsync(string reason)
     {
         _acceptUnexpectedExit = false;
-        FailPending(new IOException("Engine is stopping."));
-
+        FailPending(new IOException("Kotlin session is stopping: " + reason));
+        HostTrace.Event("host", $"stop begin reason={reason} hasExited={_process.HasExited}");
         if (_process.HasExited)
         {
+            HostTrace.Event("host", $"stop already exited code={SafeExitCode()}");
             return;
         }
 
         try
         {
             _process.StandardInput.Close();
+            HostTrace.Event("host", "stdin closed");
         }
         catch (Exception ex)
         {
-            Diagnostic?.Invoke("host: failed to close engine stdin: " + ex.Message);
+            HostTrace.Event("host", "failed to close Kotlin stdin", ex);
         }
 
         using var grace = new CancellationTokenSource(StopGracePeriod);
         try
         {
             await _process.WaitForExitAsync(grace.Token);
-            Diagnostic?.Invoke($"host: engine exited with code {_process.ExitCode}");
+            HostTrace.Event("host", $"exited after stdin close code={_process.ExitCode}");
             return;
         }
         catch (OperationCanceledException)
         {
-            Diagnostic?.Invoke("host: engine did not exit after stdin closed; terminating it");
+            HostTrace.Event("host", "did not exit after stdin closed; terminating it");
         }
 
         try
@@ -269,16 +298,17 @@ internal sealed class EngineSession : IDisposable
         }
         catch (Exception ex)
         {
-            Diagnostic?.Invoke("host: failed to terminate the engine: " + ex.Message);
+            HostTrace.Event("host", "failed to terminate the Kotlin session", ex);
         }
 
         try
         {
             await _process.WaitForExitAsync();
+            HostTrace.Event("host", $"terminated code={SafeExitCode()}");
         }
         catch (Exception ex)
         {
-            Diagnostic?.Invoke("host: failed while waiting for the engine to exit: " + ex.Message);
+            HostTrace.Event("host", "failed while waiting for the Kotlin session to exit", ex);
         }
     }
 
@@ -289,8 +319,31 @@ internal sealed class EngineSession : IDisposable
             var line = await _process.StandardOutput.ReadLineAsync().ConfigureAwait(false);
             if (line is null)
             {
-                FailPending(new IOException("Engine closed stdout."));
+                FailPending(new IOException("Kotlin session closed stdout."));
                 return;
+            }
+
+            var match = ReadyLine.Match(line);
+            if (match.Success)
+            {
+                if (!long.TryParse(match.Groups["child"].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var childBits))
+                {
+                    HostTrace.Event("host", "ready line had a bad child HWND: " + line);
+                    continue;
+                }
+
+                var child = (IntPtr)childBits;
+                NativeMethods.GetWindowThreadProcessId(child, out var windowPid);
+                if (windowPid != (uint)_process.Id)
+                {
+                    HostTrace.Event("host", $"HWND {child} belongs to pid {windowPid}, not launched pid={_process.Id}");
+                    continue;
+                }
+
+                ChildHandle = child;
+                HostTrace.Event("host", $"handshake received child={child} parent={match.Groups["parent"].Value} pid={_process.Id}");
+                ChildReady?.Invoke(child);
+                continue;
             }
 
             ProtocolLine?.Invoke(line);
@@ -308,10 +361,10 @@ internal sealed class EngineSession : IDisposable
                 return;
             }
 
-            Diagnostic?.Invoke(line);
-            if (line.Contains("engine-desktop: listening", StringComparison.Ordinal))
+            HostTrace.AcceptKotlinLine(line);
+            if (line.Contains("applet-desktop: listening", StringComparison.Ordinal))
             {
-                _ready.TrySetResult(true);
+                _listening.TrySetResult(true);
             }
         }
     }
@@ -324,7 +377,7 @@ internal sealed class EngineSession : IDisposable
         }
         catch (Exception ex)
         {
-            Diagnostic?.Invoke($"host: {name} reader stopped: {ex.Message}");
+            HostTrace.Event("host", $"{name} reader stopped", ex);
         }
     }
 
@@ -336,29 +389,34 @@ internal sealed class EngineSession : IDisposable
         }
         catch (Exception ex)
         {
-            Diagnostic?.Invoke("host: wait for engine exit failed: " + ex.Message);
+            HostTrace.Event("host", "wait for Kotlin session exit failed", ex);
         }
     }
 
     private void OnProcessExited(object? sender, EventArgs e)
     {
+        var code = SafeExitCode();
+        HostTrace.Event("host", $"Exited event code={code} acceptUnexpected={_acceptUnexpectedExit}");
         if (!_acceptUnexpectedExit)
         {
             return;
         }
 
         _acceptUnexpectedExit = false;
-        var code = 0;
+        FailPending(new IOException($"Kotlin session exited with code {code}."));
+        ExitedUnexpectedly?.Invoke(code);
+    }
+
+    private int SafeExitCode()
+    {
         try
         {
-            code = _process.ExitCode;
+            return _process.HasExited ? _process.ExitCode : int.MinValue;
         }
         catch (InvalidOperationException)
         {
+            return int.MinValue;
         }
-
-        FailPending(new IOException($"Engine exited with code {code}."));
-        ExitedUnexpectedly?.Invoke(code);
     }
 
     private void CompletePendingIfMatch(string line)

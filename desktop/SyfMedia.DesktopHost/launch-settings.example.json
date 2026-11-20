@@ -1,5 +1,7 @@
 {
   "javaExecutable": "C:\\path\\to\\jbr\\bin\\java.exe",
   "engineLibDirectory": "C:\\path\\to\\SYF-Media\\engine-desktop\\build\\install\\engine-desktop\\lib",
-  "mainClass": "com.screamingyellowfish.media.engine.desktop.MainKt"
+  "mainClass": "com.screamingyellowfish.media.engine.desktop.MainKt",
+  "appletLibDirectory": "C:\\path\\to\\SYF-Media\\applet-desktop\\build\\install\\applet-desktop\\lib",
+  "appletMainClass": "com.screamingyellowfish.media.applet.desktop.MainKt"
 }

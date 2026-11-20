@@ -4,9 +4,15 @@ using System.Text.Json.Serialization;
 
 namespace SyfMedia.DesktopHost;
 
+/// <summary>
+/// Single owner of the Kotlin desktop process. Ping, Source screens, and the
+/// Compose HWND surface all use this connection. StartAsync is serialized so
+/// Application and Diagnostics cannot launch a second JVM.
+/// </summary>
 internal sealed class EngineConnection
 {
     private static readonly TimeSpan ResponseTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan EmbedTimeout = TimeSpan.FromSeconds(15);
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
@@ -17,7 +23,9 @@ internal sealed class EngineConnection
     private readonly CancellationTokenSource _cancellation = new();
     private EngineSession? _session;
     private Task? _startTask;
+    private Task<bool>? _surfaceTask;
     private int _nextId = 1;
+    private int _nextAttempt;
     private int _generation;
     private bool _shutdown;
     private bool _requestInFlight;
@@ -25,6 +33,7 @@ internal sealed class EngineConnection
     public EngineConnection()
     {
         _ui = SynchronizationContext.Current ?? new SynchronizationContext();
+        HostTrace.LineReady += line => Publish(DiagnosticLogged, line);
     }
 
     public event Action? Changed;
@@ -34,6 +43,8 @@ internal sealed class EngineConnection
     public event Action<string>? RequestLogged;
 
     public event Action<string>? ResponseLogged;
+
+    public event Action<IntPtr>? ChildReady;
 
     public string Status { get; private set; } = "Stopped";
 
@@ -49,6 +60,8 @@ internal sealed class EngineConnection
 
     public bool CanSend => IsRunning && !_requestInFlight && !_shutdown;
 
+    public IntPtr ChildHandle { get; private set; }
+
     public Task StartAsync()
     {
         if (_shutdown)
@@ -58,6 +71,7 @@ internal sealed class EngineConnection
 
         if (_startTask is { IsCompleted: false })
         {
+            HostTrace.Event("host", "start joins in-flight Kotlin session");
             return _startTask;
         }
 
@@ -70,7 +84,35 @@ internal sealed class EngineConnection
         return _startTask;
     }
 
-    public async Task<ProtocolResponse?> SendAsync(string command, string? argument = null)
+    public Task<bool> ShowSurfaceAsync(IntPtr container, string initiator)
+    {
+        if (_surfaceTask is { IsCompleted: false })
+        {
+            HostTrace.Event("host", $"surface start joins in-flight initiator={initiator}");
+            return _surfaceTask;
+        }
+
+        _surfaceTask = ShowSurfaceCoreAsync(container, initiator);
+        return _surfaceTask;
+    }
+
+    public async Task HideSurfaceAsync(string reason)
+    {
+        if (_surfaceTask is { IsCompleted: false })
+        {
+            await _surfaceTask;
+        }
+
+        HostTrace.Event("host", "hide-surface " + reason);
+        if (!IsRunning)
+        {
+            return;
+        }
+
+        await SendAsync("hide-surface");
+    }
+
+    public async Task<ProtocolResponse?> SendAsync(string command, string? argument = null, TimeSpan? timeout = null)
     {
         await _sendLock.WaitAsync(_cancellation.Token);
         try
@@ -95,7 +137,7 @@ internal sealed class EngineConnection
 
             try
             {
-                var raw = await session.SendAsync(line, id, ResponseTimeout, _cancellation.Token);
+                var raw = await session.SendAsync(line, id, timeout ?? ResponseTimeout, _cancellation.Token);
                 if (command == "ping" && IsRunning)
                 {
                     SetStatus("Connected");
@@ -109,7 +151,7 @@ internal sealed class EngineConnection
             }
             catch (TimeoutException ex)
             {
-                Publish(DiagnosticLogged, "host: " + ex.Message);
+                HostTrace.Event("host", ex.Message);
                 if (IsRunning)
                 {
                     SetStatus("Connected (response timed out)");
@@ -119,7 +161,7 @@ internal sealed class EngineConnection
             }
             catch (Exception ex) when (ex is IOException or InvalidOperationException)
             {
-                Publish(DiagnosticLogged, "host: " + ex.Message);
+                HostTrace.Event("host", "send failed", ex);
                 return null;
             }
             finally
@@ -145,6 +187,8 @@ internal sealed class EngineConnection
         var session = _session;
         _session = null;
         _startTask = null;
+        _surfaceTask = null;
+        ChildHandle = IntPtr.Zero;
         if (session is null)
         {
             SetActive(false, "Stopped");
@@ -152,7 +196,7 @@ internal sealed class EngineConnection
         }
 
         SetActive(false, "Stopping…");
-        await StopSessionAsync(session);
+        await StopSessionAsync(session, "diagnostics Stop Engine");
         SetActive(false, "Stopped");
     }
 
@@ -165,6 +209,8 @@ internal sealed class EngineConnection
         var session = _session;
         _session = null;
         _startTask = null;
+        _surfaceTask = null;
+        ChildHandle = IntPtr.Zero;
         if (session is null)
         {
             return;
@@ -172,11 +218,11 @@ internal sealed class EngineConnection
 
         try
         {
-            await session.StopAsync();
+            await session.StopAsync("host window closing");
         }
         catch (Exception ex)
         {
-            Publish(DiagnosticLogged, "host: stop on close failed: " + ex.Message);
+            HostTrace.Event("host", "stop on close failed", ex);
         }
         finally
         {
@@ -187,20 +233,22 @@ internal sealed class EngineConnection
     private async Task StartCoreAsync()
     {
         var generation = Interlocked.Increment(ref _generation);
+        var attemptId = Interlocked.Increment(ref _nextAttempt);
+        HostTrace.BeginAttempt(attemptId);
         EngineSession? session = null;
         try
         {
             SetActive(true, "Starting…");
             var settings = LaunchSettingsLoader.Load();
-            session = EngineSession.Create(settings);
-            session.Diagnostic += line => Publish(DiagnosticLogged, line);
+            session = EngineSession.Create(settings, attemptId);
             session.ProtocolLine += line => Publish(ResponseLogged, line);
+            session.ChildReady += OnChildReady;
             session.ExitedUnexpectedly += OnExitedUnexpectedly;
             _session = session;
             await session.StartAsync(_cancellation.Token);
             if (_shutdown || generation != Volatile.Read(ref _generation))
             {
-                await StopSessionAsync(session);
+                await StopSessionAsync(session, "superseded by another host action");
                 if (ReferenceEquals(_session, session))
                 {
                     _session = null;
@@ -220,9 +268,10 @@ internal sealed class EngineConnection
         }
         catch (Exception ex)
         {
+            HostTrace.Event("host", "Kotlin session startup failed", ex);
             if (ReferenceEquals(_session, session))
             {
-                await StopSessionAsync(session);
+                await StopSessionAsync(session, "startup failed: " + ex.Message);
                 _session = null;
             }
 
@@ -241,26 +290,58 @@ internal sealed class EngineConnection
                 return;
             }
 
-            Publish(DiagnosticLogged, "host: " + ex.Message);
             SetActive(false, "Startup failed");
         }
+    }
+
+    private async Task<bool> ShowSurfaceCoreAsync(IntPtr container, string initiator)
+    {
+        HostTrace.Event("host", $"surface requested initiator={initiator} hwnd={container}");
+        await StartAsync();
+        if (!IsRunning || container == IntPtr.Zero)
+        {
+            HostTrace.Event("host", $"surface skipped running={IsRunning} hwnd={container} status={Status}");
+            return false;
+        }
+
+        var command = ChildHandle == IntPtr.Zero ? "embed" : "show-surface";
+        var argument = command == "embed" ? container.ToInt64().ToString(System.Globalization.CultureInfo.InvariantCulture) : null;
+        var response = await SendAsync(command, argument, EmbedTimeout);
+        if (response?.success == true)
+        {
+            HostTrace.Event("host", $"surface ready command={command} child={ChildHandle}");
+            return true;
+        }
+
+        var detail = response?.message ?? Status;
+        HostTrace.Event("host", $"surface failed command={command} {detail}");
+        SetStatus("Applet embed failed");
+        return false;
+    }
+
+    private void OnChildReady(IntPtr child)
+    {
+        ChildHandle = child;
+        PublishChild(child);
     }
 
     private void OnExitedUnexpectedly(int exitCode)
     {
         _ui.Post(_ =>
         {
-            Publish(DiagnosticLogged, $"host: engine exited unexpectedly with code {exitCode}");
+            HostTrace.Event("host", $"Kotlin session exited unexpectedly with code {exitCode}");
             var session = _session;
             _session = null;
             session?.Dispose();
             _startTask = null;
+            _surfaceTask = null;
+            ChildHandle = IntPtr.Zero;
             IsRunning = false;
             SetActive(false, $"Disconnected (exit code {exitCode})");
         }, null);
     }
 
-    private async Task StopSessionAsync(EngineSession? session)
+    private async Task StopSessionAsync(EngineSession? session, string reason)
     {
         if (session is null)
         {
@@ -269,7 +350,7 @@ internal sealed class EngineConnection
 
         try
         {
-            await session.StopAsync();
+            await session.StopAsync(reason);
         }
         finally
         {
@@ -283,6 +364,7 @@ internal sealed class EngineConnection
         if (!active)
         {
             IsRunning = false;
+            ChildHandle = IntPtr.Zero;
         }
 
         SetStatus(status);
@@ -292,6 +374,22 @@ internal sealed class EngineConnection
     {
         Status = status;
         Notify();
+    }
+
+    private void PublishChild(IntPtr child)
+    {
+        if (ChildReady is null)
+        {
+            return;
+        }
+
+        if (SynchronizationContext.Current == _ui)
+        {
+            ChildReady.Invoke(child);
+            return;
+        }
+
+        _ui.Post(_ => ChildReady?.Invoke(child), null);
     }
 
     private void Publish(Action<string>? handler, string line)

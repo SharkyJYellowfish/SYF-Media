@@ -4,6 +4,11 @@ using System.Text.Json.Serialization;
 
 namespace SyfMedia.DesktopHost;
 
+/// <summary>
+/// Machine-specific Java and distribution paths. The WPF host launches
+/// applet-desktop only (engine-core plus Compose). engineLibDirectory remains
+/// for the standalone engine-desktop adapter. launch-settings.json is gitignored.
+/// </summary>
 internal sealed class LaunchSettings
 {
     [JsonPropertyName("javaExecutable")]
@@ -14,6 +19,12 @@ internal sealed class LaunchSettings
 
     [JsonPropertyName("mainClass")]
     public string MainClass { get; init; } = "";
+
+    [JsonPropertyName("appletLibDirectory")]
+    public string AppletLibDirectory { get; init; } = "";
+
+    [JsonPropertyName("appletMainClass")]
+    public string AppletMainClass { get; init; } = "";
 
     [JsonIgnore]
     public string SourcePath { get; init; } = "";
@@ -54,6 +65,8 @@ internal static class LaunchSettingsLoader
             JavaExecutable = settings.JavaExecutable,
             EngineLibDirectory = settings.EngineLibDirectory,
             MainClass = settings.MainClass,
+            AppletLibDirectory = settings.AppletLibDirectory,
+            AppletMainClass = settings.AppletMainClass,
             SourcePath = path,
         };
     }

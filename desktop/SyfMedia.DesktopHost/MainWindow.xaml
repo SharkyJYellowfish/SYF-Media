@@ -238,7 +238,7 @@
                       Height="306"
                       Background="#1C1C1C"
                       ClipToBounds="True">
-                    <Grid Visibility="{Binding IsTiles, Converter={StaticResource BooleanToVisibility}}">
+                    <Grid Visibility="{Binding ShowSourceTiles, Converter={StaticResource BooleanToVisibility}}">
                         <ItemsControl ItemsSource="{Binding Items}">
                             <ItemsControl.ItemsPanel>
                                 <ItemsPanelTemplate>
@@ -300,9 +300,15 @@
                                 SnapsToDevicePixels="True"/>
                     </Grid>
 
+                    <!-- Native hole for the Kotlin ComposePanel. Inset 2px so the WPF display border stays visible. -->
+                    <local:AppletHwndHost x:Name="AppletSurface"
+                                          Margin="2"
+                                          Focusable="True"
+                                          Visibility="{Binding IsApplet, Converter={StaticResource BooleanToVisibility}}"/>
+
                 <StackPanel Margin="8"
                             VerticalAlignment="Center"
-                            Visibility="{Binding IsNotice, Converter={StaticResource BooleanToVisibility}}">
+                            Visibility="{Binding ShowNotice, Converter={StaticResource BooleanToVisibility}}">
                     <TextBlock FontSize="28"
                                FontWeight="SemiBold"
                                Foreground="#F3F3F3"
@@ -325,15 +331,21 @@
                             SnapsToDevicePixels="True"/>
                 </Grid>
 
-                <!-- 4px gap + 16px line. With the 306 display, this page is 326 tall. -->
-                <TextBlock Grid.Row="1"
-                           Height="16"
-                           Margin="0,4,0,0"
-                           FontSize="12"
-                           Foreground="#1A1A1A"
-                           TextTrimming="CharacterEllipsis"
-                           TextWrapping="NoWrap"
-                           Text="{Binding Status}"/>
+                <!-- Host-owned Back sits outside the 655×306 applet surface. -->
+                <DockPanel Grid.Row="1" Height="16" Margin="0,4,0,0">
+                    <Button DockPanel.Dock="Left"
+                            Margin="0,0,8,0"
+                            Padding="8,0"
+                            FontSize="12"
+                            Content="Back"
+                            Command="{Binding HostBackCommand}"
+                            Visibility="{Binding IsApplet, Converter={StaticResource BooleanToVisibility}}"/>
+                    <TextBlock FontSize="12"
+                               Foreground="#1A1A1A"
+                               TextTrimming="CharacterEllipsis"
+                               TextWrapping="NoWrap"
+                               Text="{Binding Status}"/>
+                </DockPanel>
             </Grid>
         </TabItem>
         <TabItem Header="Engine Diagnostics">
