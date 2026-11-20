@@ -2,27 +2,31 @@ package com.screamingyellowfish.media.applet.desktop.radio
 
 import com.screamingyellowfish.media.engine.StationDirectory
 import com.screamingyellowfish.media.engine.StationFetchResult
-import com.screamingyellowfish.media.engine.StationPageSize
 import java.io.IOException
 import java.net.HttpURLConnection
-import java.net.InetAddress
 import java.net.URI
-import java.net.URLEncoder
 import java.net.UnknownHostException
+import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.CancellationException
 
 /**
- * Radio Browser HTTP client. Servers come from DNS of all.api.radio-browser.info
- * plus reverse lookup, then HTTPS failover. JSON mapping stays in [RadioBrowserJson].
+ * Radio Browser HTTP client. Application discovery cache stores SRV hostnames
+ * or HTTP-proven working hosts only. The configured round-robin name is never
+ * written as successful discovery. Failures invalidate that host. SRV lookup
+ * (not PTR) supplies alternate TLS names for failover inside one 3-attempt budget.
  */
 internal class RadioBrowserDirectory(
     private val trace: (String, String) -> Unit,
-    private val discover: (() -> List<String>)? = null,
+    private val discover: () -> List<String> = { RadioBrowserDiscovery.lookupSrvNames() },
     private val open: (URI) -> HttpURLConnection = { uri -> uri.toURL().openConnection() as HttpURLConnection },
+    private val sleeper: (Long) -> Unit = { ms -> Thread.sleep(ms) },
 ) : StationDirectory {
+    private val lock = Any()
     @Volatile
-    private var servers: List<String> = emptyList()
+    private var discovered: List<String> = emptyList()
+    @Volatile
+    private var working: List<String> = emptyList()
 
     override fun fetchPage(
         countryCode: String,
@@ -30,111 +34,151 @@ internal class RadioBrowserDirectory(
         limit: Int,
         cancelled: () -> Boolean,
     ): StationFetchResult {
-        val page = offset / StationPageSize + 1
-        trace("directory request start", "country=$countryCode page=$page offset=$offset")
+        trace(
+            "directory request start",
+            "country=$countryCode offset=$offset limit=$limit",
+        )
         if (cancelled()) {
-            trace("directory cancelled", "country=$countryCode page=$page")
+            trace("directory cancelled", "country=$countryCode offset=$offset")
             throw CancellationException("Station directory request cancelled.")
         }
-        val hosts = hosts()
-        if (hosts.isEmpty()) {
-            throw IOException("No Radio Browser servers were discovered.")
-        }
         var lastError: Exception? = null
-        for (host in hosts) {
+        var previousHost: String? = null
+        for (attempt in 0 until NetworkRetry.MaxAttempts) {
             if (cancelled()) {
-                trace("directory cancelled", "country=$countryCode page=$page")
                 throw CancellationException("Station directory request cancelled.")
             }
+            val selected = selectHost(attempt)
+            if (previousHost != null && previousHost != selected.host) {
+                trace(
+                    "directory failover",
+                    "from=$previousHost to=${selected.host} source=${selected.source} attempt=${attempt + 1}",
+                )
+            }
+            previousHost = selected.host
             val started = System.nanoTime()
             try {
-                trace("directory server", "host=$host country=$countryCode page=$page")
-                val body = get(host, countryCode, offset, limit, cancelled)
+                trace(
+                    "directory attempt",
+                    "attempt=${attempt + 1}/${NetworkRetry.MaxAttempts} host=${selected.host} source=${selected.source} country=$countryCode offset=$offset limit=$limit",
+                )
+                val body = get(selected.host, countryCode, offset, limit, cancelled)
                 val parsed = RadioBrowserJson.parse(body)
                 val durationMs = (System.nanoTime() - started) / 1_000_000L
+                rememberWorking(selected.host)
                 trace(
                     "directory result",
-                    "country=$countryCode page=$page count=${parsed.stations.size} durationMs=$durationMs",
+                    "country=$countryCode host=${selected.host} attempt=${attempt + 1} raw=${parsed.rawCount} unique=${parsed.stations.size} durationMs=$durationMs",
                 )
-                return StationFetchResult(server = host, stations = parsed.stations, rawCount = parsed.rawCount)
+                return StationFetchResult(server = selected.host, stations = parsed.stations, rawCount = parsed.rawCount)
             } catch (ex: CancellationException) {
                 throw ex
             } catch (ex: Exception) {
                 lastError = ex
-                trace("directory failed", "host=$host country=$countryCode page=$page ${safe(ex)}")
+                val durationMs = (System.nanoTime() - started) / 1_000_000L
+                val retry = NetworkRetry.shouldRetry(ex) && attempt + 1 < NetworkRetry.MaxAttempts
+                trace(
+                    "directory failed",
+                    "host=${selected.host} source=${selected.source} country=$countryCode attempt=${attempt + 1} durationMs=$durationMs retry=$retry ${safe(ex)}",
+                )
+                invalidateOnFailure(selected.host, ex)
+                if (!retry) {
+                    throw ex
+                }
+                val wait = NetworkRetry.waitMs(ex, attempt)
+                trace(
+                    "directory retry",
+                    "reason=${ex::class.simpleName} delayMs=$wait jvmNegativeDnsCache=unchanged",
+                )
+                sleeper(wait)
             }
         }
         throw lastError ?: IOException("Station directory request failed.")
     }
 
-    private fun hosts(): List<String> {
-        val cached = servers
-        if (cached.isNotEmpty()) {
-            trace("directory dns cache", "count=${cached.size} hosts=${cached.joinToString()}")
-            return cached
-        }
-        val found = discover?.invoke() ?: lookupServers()
-        if (found.isNotEmpty()) {
-            servers = found
-        }
-        return found
-    }
-
-    private fun lookupServers(): List<String> {
-        val started = System.nanoTime()
-        trace("directory dns start", "host=${RadioBrowserDiscovery.RoundRobinHost}")
-        val addresses = lookupAddresses()
-        trace(
-            "directory dns addresses",
-            "count=${addresses.size} ips=${addresses.joinToString { it.hostAddress }}",
-        )
-        val rows = addresses.map { address ->
-            val ip = address.hostAddress
-            val hostName = address.hostName
-            val canonical = try {
-                address.canonicalHostName
-            } catch (ex: Exception) {
-                trace("directory dns reverse failed", "ip=$ip ${safe(ex)}")
-                ip
-            }
-            val keep = RadioBrowserDiscovery.hostnameFor(ip, hostName, canonical)
-            trace(
-                "directory dns reverse",
-                "ip=$ip hostName=$hostName canonical=$canonical keep=${keep ?: "none"}",
-            )
-            RadioBrowserDiscovery.AddressNames(ip, hostName, canonical)
-        }
-        val names = RadioBrowserDiscovery.hostnamesFrom(rows)
-        if (names.singleOrNull() == RadioBrowserDiscovery.RoundRobinHost &&
-            rows.none { !RadioBrowserDiscovery.looksLikeAddress(it.canonicalHostName) }
-        ) {
-            trace(
-                "directory dns fallback",
-                "using ${RadioBrowserDiscovery.RoundRobinHost} because reverse lookup produced no hostnames",
-            )
-        }
-        val durationMs = (System.nanoTime() - started) / 1_000_000L
-        trace("directory dns result", "count=${names.size} hosts=${names.joinToString()} durationMs=$durationMs")
-        return names.shuffled()
-    }
-
-    private fun lookupAddresses(): Array<InetAddress> {
-        var last: UnknownHostException? = null
-        repeat(RadioBrowserDiscovery.DnsAttempts) { attempt ->
-            try {
-                return InetAddress.getAllByName(RadioBrowserDiscovery.RoundRobinHost)
-            } catch (ex: UnknownHostException) {
-                last = ex
-                trace(
-                    "directory dns lookup failed",
-                    "attempt=${attempt + 1}/${RadioBrowserDiscovery.DnsAttempts} ${safe(ex)}",
-                )
-                if (attempt + 1 < RadioBrowserDiscovery.DnsAttempts) {
-                    Thread.sleep(RadioBrowserDiscovery.DnsRetryWaitMs)
+    private fun selectHost(attempt: Int): SelectedHost {
+        synchronized(lock) {
+            val known = when {
+                discovered.isNotEmpty() -> {
+                    trace(
+                        "directory app-cache hit",
+                        "kind=discovered count=${discovered.size} hosts=${discovered.joinToString()}",
+                    )
+                    discovered
+                }
+                working.isNotEmpty() -> {
+                    trace(
+                        "directory app-cache hit",
+                        "kind=http-success count=${working.size} hosts=${working.joinToString()}",
+                    )
+                    working
+                }
+                else -> {
+                    trace("directory app-cache miss", "kind=discovered srv=${RadioBrowserDiscovery.SrvName}")
+                    val started = System.nanoTime()
+                    val found = try {
+                        discover()
+                    } catch (ex: Exception) {
+                        trace(
+                            "directory resolver failed",
+                            "source=srv ${safe(ex)} durationMs=${(System.nanoTime() - started) / 1_000_000L}",
+                        )
+                        emptyList()
+                    }
+                    val durationMs = (System.nanoTime() - started) / 1_000_000L
+                    if (found.isNotEmpty()) {
+                        discovered = found
+                        trace(
+                            "directory resolver result",
+                            "source=srv count=${found.size} hosts=${found.joinToString()} durationMs=$durationMs cached=true",
+                        )
+                        found
+                    } else {
+                        trace(
+                            "directory resolver result",
+                            "source=srv count=0 durationMs=$durationMs cached=false bootstrap=${RadioBrowserDiscovery.RoundRobinHost}",
+                        )
+                        RadioBrowserDiscovery.bootstrapHosts()
+                    }
                 }
             }
+            val host = known[attempt % known.size]
+            val source = when {
+                discovered.isNotEmpty() -> "discovered"
+                working.isNotEmpty() -> "http-success"
+                else -> "bootstrap"
+            }
+            trace("directory server select", "host=$host source=$source attempt=${attempt + 1}")
+            return SelectedHost(host, source)
         }
-        throw last ?: UnknownHostException(RadioBrowserDiscovery.RoundRobinHost)
+    }
+
+    private fun rememberWorking(host: String) {
+        synchronized(lock) {
+            if (working.contains(host)) {
+                return
+            }
+            working = (working + host).distinct()
+            trace("directory working host cached", "kind=http-success host=$host")
+        }
+    }
+
+    private fun invalidateOnFailure(host: String, error: Exception) {
+        if (error !is UnknownHostException && error !is java.net.ConnectException) {
+            return
+        }
+        synchronized(lock) {
+            val beforeDiscovered = discovered
+            val beforeWorking = working
+            discovered = discovered.filterNot { it.equals(host, ignoreCase = true) }
+            working = working.filterNot { it.equals(host, ignoreCase = true) }
+            if (beforeDiscovered != discovered || beforeWorking != working) {
+                trace(
+                    "directory app-cache invalidate",
+                    "host=$host reason=${error::class.simpleName} discovered=${discovered.size} working=${working.size}",
+                )
+            }
+        }
     }
 
     private fun get(
@@ -168,7 +212,7 @@ internal class RadioBrowserDirectory(
                 throw CancellationException("Station directory request cancelled.")
             }
             if (status !in 200..299) {
-                throw IOException("HTTP $status")
+                throw HttpStatusException(status, retryAfterMs(connection.getHeaderField("Retry-After")))
             }
             return body
         } catch (ex: InterruptedException) {
@@ -186,10 +230,23 @@ internal class RadioBrowserDirectory(
 
         fun safe(ex: Exception): String {
             val type = ex::class.simpleName ?: "Exception"
-            val message = (ex.message ?: "").replace(UrlPattern, "[url]")
+            val message = (ex.message ?: "")
+                .replace(UrlPattern, "[url]")
+                .replace(QueryPattern, "?[redacted]")
             return "$type: $message"
         }
 
+        internal fun retryAfterMs(header: String?): Long? {
+            if (header.isNullOrBlank()) {
+                return null
+            }
+            val seconds = header.trim().toLongOrNull() ?: return null
+            return seconds.coerceAtLeast(0L) * 1_000L
+        }
+
         private val UrlPattern = Regex("https?://\\S+", RegexOption.IGNORE_CASE)
+        private val QueryPattern = Regex("\\?\\S+")
     }
+
+    private data class SelectedHost(val host: String, val source: String)
 }

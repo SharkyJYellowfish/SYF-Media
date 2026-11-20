@@ -8,8 +8,9 @@ import java.util.concurrent.Future
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Runs directory fetches off the UI thread and applies them only when the
- * catalog generation still matches the request.
+ * Background country loader. One page request is in flight at a time. Further
+ * batches continue without scroll events. Country changes cancel the previous
+ * generation; station details do not.
  */
 internal class StationLoader(
     private val catalog: StationCatalog,
@@ -22,34 +23,106 @@ internal class StationLoader(
     }
     private var cancelFlag = AtomicBoolean(false)
     private var inFlight: Future<*>? = null
+    private var activeCountry: String? = null
 
-    fun request(countryCode: String, retry: Boolean = false, loadMore: Boolean = false) {
-        val work = catalog.begin(countryCode, retry = retry, loadMore = loadMore) ?: return
+    fun request(countryCode: String, retry: Boolean = false) {
+        val previous = activeCountry
+        if (previous != null && previous != countryCode) {
+            catalog.abandon(previous)
+            trace("directory country change", "from=$previous to=$countryCode")
+        }
+        activeCountry = countryCode
+        val work = if (retry) {
+            catalog.retry(countryCode)
+        } else {
+            catalog.start(countryCode)
+        } ?: return
         cancelFlag.set(true)
         inFlight?.cancel(true)
         val token = AtomicBoolean(false)
         cancelFlag = token
         inFlight = executor.submit {
+            runBatches(work, token)
+        }
+    }
+
+    private fun runBatches(initial: StationCatalog.Work, token: AtomicBoolean) {
+        var work: StationCatalog.Work? = initial
+        while (true) {
+            val current = work ?: return
+            if (token.get()) {
+                trace(
+                    "directory cancelled",
+                    "country=${current.countryCode} generation=${current.generation} batch=${current.batchNumber}",
+                )
+                return
+            }
+            trace(
+                "directory batch start",
+                "country=${current.countryCode} generation=${current.generation} batch=${current.batchNumber} offset=${current.offset} limit=${current.limit}",
+            )
             val started = System.nanoTime()
             try {
-                val result = directory.fetchPage(work.countryCode, work.offset, work.limit) { token.get() }
-                onUi {
-                    val applied = catalog.applySuccess(work.generation, work.countryCode, result.stations, result.rawCount)
-                    if (!applied) {
-                        trace("directory cancelled", "country=${work.countryCode} page=${work.page} stale=true")
-                    }
+                val result = directory.fetchPage(current.countryCode, current.offset, current.limit) { token.get() }
+                val durationMs = (System.nanoTime() - started) / 1_000_000L
+                val applied = catalog.applySuccess(
+                    current.generation,
+                    current.countryCode,
+                    result.stations,
+                    result.rawCount,
+                    current.limit,
+                )
+                if (!applied.applied) {
+                    trace(
+                        "directory cancelled",
+                        "country=${current.countryCode} generation=${current.generation} batch=${current.batchNumber} stale=true",
+                    )
+                    return
                 }
+                trace(
+                    "directory batch result",
+                    "country=${current.countryCode} generation=${current.generation} batch=${current.batchNumber} host=${result.server} raw=${applied.rawCount} added=${applied.addedUnique} total=${applied.total} firstPublished=${applied.firstBatchPublished} complete=${applied.complete} durationMs=$durationMs",
+                )
+                if (applied.firstBatchPublished) {
+                    trace(
+                        "directory first batch published",
+                        "country=${current.countryCode} total=${applied.total}",
+                    )
+                }
+                if (applied.complete) {
+                    trace("directory complete", "country=${current.countryCode} total=${applied.total}")
+                    onUi { }
+                    return
+                }
+                work = catalog.nextBatch(current.countryCode, current.generation)
+                onUi { }
             } catch (_: CancellationException) {
                 val durationMs = (System.nanoTime() - started) / 1_000_000L
-                trace("directory cancelled", "country=${work.countryCode} page=${work.page} durationMs=$durationMs")
+                trace(
+                    "directory cancelled",
+                    "country=${current.countryCode} generation=${current.generation} batch=${current.batchNumber} durationMs=$durationMs",
+                )
+                return
             } catch (ex: Exception) {
                 onUi {
-                    if (catalog.wasStale(work.generation, work.countryCode)) {
-                        trace("directory cancelled", "country=${work.countryCode} page=${work.page} stale=true")
+                    if (catalog.wasStale(current.generation, current.countryCode)) {
+                        trace(
+                            "directory cancelled",
+                            "country=${current.countryCode} generation=${current.generation} stale=true",
+                        )
                     } else {
-                        catalog.applyFailure(work.generation, work.countryCode, RadioBrowserDirectory.safe(ex))
+                        catalog.applyFailure(
+                            current.generation,
+                            current.countryCode,
+                            RadioBrowserDirectory.safe(ex),
+                        )
+                        trace(
+                            "directory terminal failure",
+                            "country=${current.countryCode} generation=${current.generation} batch=${current.batchNumber} ${RadioBrowserDirectory.safe(ex)}",
+                        )
                     }
                 }
+                return
             }
         }
     }

@@ -81,7 +81,7 @@ internal fun WebRadioApp(presenter: WebRadioPresenter) {
 
 @Composable
 private fun OnlineRadioBoard(screen: AppScreen.Tiles, presenter: WebRadioPresenter) {
-    BrowseHeader(
+    AppletHeader(
         title = "Online radio",
         showBack = false,
         showSettings = screen.showsSettings,
@@ -103,7 +103,7 @@ private fun OnlineRadioBoard(screen: AppScreen.Tiles, presenter: WebRadioPresent
 
 @Composable
 private fun CountryDirectory(screen: AppScreen.Menu, presenter: WebRadioPresenter) {
-    BrowseHeader(
+    AppletHeader(
         title = screen.title,
         showBack = true,
         showSettings = false,
@@ -135,7 +135,7 @@ private fun CountryDirectory(screen: AppScreen.Menu, presenter: WebRadioPresente
 
 @Composable
 private fun DirectoryNotice(screen: AppScreen.Notice, presenter: WebRadioPresenter) {
-    BrowseHeader(
+    AppletHeader(
         title = screen.title,
         showBack = screen.allowsBack,
         showSettings = false,
@@ -157,7 +157,10 @@ private fun DirectoryNotice(screen: AppScreen.Notice, presenter: WebRadioPresent
 @Composable
 private fun StationDirectory(screen: AppScreen.StationList, presenter: WebRadioPresenter) {
     val snapshot = presenter.stationSnapshot
-    BrowseHeader(
+    if (snapshot.stations.isNotEmpty()) {
+        DesktopTrace.onFirstStationRows(snapshot.countryCode, snapshot.stations.size)
+    }
+    AppletHeader(
         title = screen.countryName,
         showBack = true,
         showSettings = false,
@@ -175,7 +178,7 @@ private fun StationDirectory(screen: AppScreen.StationList, presenter: WebRadioP
             verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(4.dp),
         ) {
             when (snapshot.status) {
-                StationCatalog.Status.Loading -> if (snapshot.stations.isEmpty()) {
+                StationCatalog.Status.Loading, StationCatalog.Status.Idle -> if (snapshot.stations.isEmpty()) {
                     item {
                         Text("Loading stations…", color = TextPrimary, fontSize = 15.sp)
                     }
@@ -185,40 +188,18 @@ private fun StationDirectory(screen: AppScreen.StationList, presenter: WebRadioP
                         ErrorRow(snapshot.error ?: "Station directory failed.", onRetry = { presenter.retryStations() })
                     }
                 }
-                StationCatalog.Status.Ready -> if (snapshot.stations.isEmpty()) {
+                StationCatalog.Status.Complete -> if (snapshot.stations.isEmpty()) {
                     item {
                         Text("No stations found.", color = TextPrimary, fontSize = 15.sp)
                     }
                 }
-                StationCatalog.Status.Idle -> {}
             }
             lazyItems(snapshot.stations, key = { it.uuid }) { station ->
                 StationRow(station, onClick = { presenter.select("station-" + station.uuid) })
             }
-            if (snapshot.status == StationCatalog.Status.Loading && snapshot.stations.isNotEmpty()) {
+            if (snapshot.stations.isNotEmpty()) {
                 item {
-                    Text("Loading more…", color = TextMuted, fontSize = 13.sp)
-                }
-            }
-            if (snapshot.status == StationCatalog.Status.Error && snapshot.stations.isNotEmpty()) {
-                item {
-                    ErrorRow(snapshot.error ?: "Station directory failed.", onRetry = { presenter.retryStations() })
-                }
-            }
-            if (snapshot.status == StationCatalog.Status.Ready && snapshot.hasMore) {
-                item {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(42.dp)
-                            .background(TileBackground)
-                            .border(BorderStroke(1.dp, TileBorder))
-                            .clickable { presenter.loadMoreStations() }
-                            .padding(horizontal = 12.dp),
-                        contentAlignment = Alignment.CenterStart,
-                    ) {
-                        Text("Load more", color = TextPrimary, fontSize = 15.sp)
-                    }
+                    StationStatusRow(snapshot, onRetry = { presenter.retryStations() })
                 }
             }
         }
@@ -232,7 +213,7 @@ private fun StationDirectory(screen: AppScreen.StationList, presenter: WebRadioP
 @Composable
 private fun StationDetails(screen: AppScreen.StationDetail, presenter: WebRadioPresenter) {
     val station = presenter.stationSnapshot.stations.firstOrNull { it.uuid == screen.stationUuid }
-    BrowseHeader(
+    AppletHeader(
         title = station?.name ?: screen.countryName,
         showBack = true,
         showSettings = false,
@@ -346,54 +327,18 @@ private fun stationSecondary(station: Station): String {
 }
 
 @Composable
-private fun BrowseHeader(
-    title: String,
-    showBack: Boolean,
-    showSettings: Boolean,
-    onBack: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .offset(32.dp, 22.dp)
-            .size(591.dp, 52.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (showBack) {
-            Box(
-                modifier = Modifier
-                    .size(28.dp, 22.dp)
-                    .clickable(onClick = onBack),
-                contentAlignment = Alignment.Center,
-            ) {
-                BrowseIcons.Mark("back", TextPrimary, Modifier.size(22.dp, 18.dp), size = 22.dp)
-            }
-            Spacer(Modifier.width(12.dp))
+private fun StationStatusRow(snapshot: StationCatalog.Snapshot, onRetry: () -> Unit) {
+    when (snapshot.status) {
+        StationCatalog.Status.Loading, StationCatalog.Status.Idle -> {
+            Text("Loading stations…", color = TextMuted, fontSize = 12.sp)
         }
-        Text(
-            text = title,
-            color = TextPrimary,
-            fontSize = 18.sp,
-            modifier = Modifier.weight(1f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        if (showSettings) {
-            Box(
-                modifier = Modifier
-                    .size(18.dp)
-                    .clickable { },
-                contentAlignment = Alignment.Center,
-            ) {
-                BrowseIcons.Mark("gear", TextPrimary, Modifier.size(18.dp), size = 18.dp)
-            }
+        StationCatalog.Status.Complete -> {
+            Text("${snapshot.stations.size} stations", color = TextMuted, fontSize = 12.sp)
+        }
+        StationCatalog.Status.Error -> {
+            ErrorRow(snapshot.error ?: "Station directory failed.", onRetry = onRetry)
         }
     }
-    Box(
-        Modifier
-            .offset(32.dp, 74.dp)
-            .size(591.dp, 1.dp)
-            .background(Divider),
-    )
 }
 
 @Composable

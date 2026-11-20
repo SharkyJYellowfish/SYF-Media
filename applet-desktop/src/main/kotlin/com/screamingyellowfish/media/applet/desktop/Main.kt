@@ -14,11 +14,16 @@ private const val DisplayHeight = 306
  * Kotlin owns this view, its controls, input handling, and state.
  */
 fun main(args: Array<String>) {
+    val jvmMainNs = System.nanoTime()
     val session = parseStringArg(args, "--session") ?: "0"
     val attempt = parseLongArg(args, "--attempt")?.toInt() ?: 0
     val hosted = args.contains("--session") || args.contains("--host")
     if (hosted) {
         DesktopTrace.start(session, attempt)
+        DesktopTrace.event(
+            "main after DesktopTrace.start",
+            "jvmMainToTraceStartMs=${(System.nanoTime() - jvmMainNs) / 1_000_000L} ods=async",
+        )
         DesktopRuntime.run()
         DesktopTrace.event("main returning after protocol loop")
         return

@@ -48,4 +48,22 @@ class RadioBrowserDiscoveryTest {
     fun noAddressesMeansNoFallbackHost() {
         assertTrue(RadioBrowserDiscovery.hostnamesFrom(emptyList()).isEmpty())
     }
+
+    @Test
+    fun bootstrapIsConfiguredRoundRobinNotDiscovery() {
+        assertEquals(listOf(RadioBrowserDiscovery.RoundRobinHost), RadioBrowserDiscovery.bootstrapHosts())
+    }
+
+    @Test
+    fun srvRecordsYieldTlsHostnamesWithoutAddresses() {
+        assertEquals(
+            "de1.api.radio-browser.info",
+            RadioBrowserDiscovery.parseSrvTarget("0 0 443 de1.api.radio-browser.info."),
+        )
+        assertEquals(
+            "nl1.api.radio-browser.info",
+            RadioBrowserDiscovery.parseSrvTarget("1 1 443 nl1.api.radio-browser.info"),
+        )
+        assertEquals(null, RadioBrowserDiscovery.parseSrvTarget("0 0 443 188.68.62.16"))
+    }
 }

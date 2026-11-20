@@ -1,9 +1,7 @@
 package com.screamingyellowfish.media.applet.desktop
 
-import com.sun.jna.platform.win32.User32
 import java.awt.BorderLayout
 import java.awt.Dimension
-import java.awt.Toolkit
 import javax.swing.JFrame
 import javax.swing.WindowConstants
 
@@ -21,10 +19,9 @@ internal object EmbeddedHost {
     private var frame: JFrame? = null
     private var childHwnd: Long = 0
     private var parentHwnd: Long = 0
-    private var nativeReady = false
 
     fun ensureEmbedded(parent: Long): Long {
-        ensureNativeAndAwt()
+        StartupWarmup.ensureNativeAndAwt()
         val parentSize = NativeWindows.clientSize(parent)
         DesktopTrace.event(
             "AWT UI creation",
@@ -64,6 +61,7 @@ internal object EmbeddedHost {
             DesktopTrace.span("JFrame addNotify") {
                 window.addNotify()
             }
+            StartupProfiler.finishAsync()
             frame = window
             childHwnd = DesktopTrace.span("hwndOf") {
                 NativeWindows.hwndOf(window)
@@ -132,6 +130,7 @@ internal object EmbeddedHost {
 
     fun shutdown() {
         DesktopTrace.event("EmbeddedHost shutdown")
+        StartupProfiler.shutdown()
         try {
             frame?.dispose()
         } catch (ex: Exception) {
@@ -141,18 +140,6 @@ internal object EmbeddedHost {
         view = null
         childHwnd = 0
         parentHwnd = 0
-    }
-
-    private fun ensureNativeAndAwt() {
-        if (nativeReady) {
-            return
-        }
-        DesktopTrace.event("before native library initialization")
-        User32.INSTANCE.hashCode()
-        DesktopTrace.event("after native library initialization")
-        DesktopTrace.event("before AWT initialization")
-        Toolkit.getDefaultToolkit()
-        DesktopTrace.event("after AWT initialization")
-        nativeReady = true
+        DesktopTrace.shutdown()
     }
 }

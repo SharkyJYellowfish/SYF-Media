@@ -6,24 +6,39 @@ import com.sun.jna.win32.StdCallLibrary
 import com.sun.jna.win32.W32APIOptions
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Kotlin-side trace. Each event goes to stderr (WPF pane + session file) and
- * OutputDebugStringW. The host must not send those stderr copies to ODS again.
+ * Kotlin-side trace. Stderr is immediate (WPF pane + session file).
+ * OutputDebugStringW is a deferred sink: JNA load must not gate protocol or UI.
  */
 internal object DesktopTrace {
+    private const val OdsQueueCapacity = 256
     private val timestamp = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS")
     private val firstDrawLogged = AtomicBoolean(false)
+    private val firstStationRowsLogged = AtomicBoolean(false)
+    private val odsQueue = ArrayBlockingQueue<String>(OdsQueueCapacity)
+    private val odsStarted = AtomicBoolean(false)
+    private val odsFailed = AtomicBoolean(false)
+    @Volatile
+    private var odsThread: Thread? = null
     private var startNs = 0L
     private var attemptId = 0
     private var sessionId = "0"
 
+    /**
+     * Stopwatch origin. "main entered" is stderr-only; ODS initialization runs
+     * on a daemon thread and does not block this call.
+     */
     fun start(session: String, attempt: Int) {
         sessionId = session.ifBlank { "0" }
         attemptId = attempt
         startNs = System.nanoTime()
-        event("main entered", "pid=${ProcessHandle.current().pid()}")
+        val pid = ProcessHandle.current().pid()
+        emit("main entered pid=$pid tracePipeline=stderr")
+        startOdsSink()
     }
 
     fun elapsedMs(): Long {
@@ -32,6 +47,8 @@ internal object DesktopTrace {
         }
         return (System.nanoTime() - startNs) / 1_000_000L
     }
+
+    fun sessionId(): String = sessionId
 
     inline fun <T> span(name: String, extra: String = "", block: () -> T): T {
         val t0 = System.nanoTime()
@@ -46,15 +63,7 @@ internal object DesktopTrace {
 
     fun event(name: String, extra: String = "") {
         val detail = if (extra.isEmpty()) "" else " $extra"
-        val line = format(name + detail)
-        System.err.println(line)
-        System.err.flush()
-        try {
-            DebugOutput.INSTANCE.OutputDebugStringW(line)
-        } catch (ex: Exception) {
-            System.err.println(format("OutputDebugString failed ${ex.javaClass.simpleName}: ${ex.message}"))
-            System.err.flush()
-        }
+        emit(name + detail)
     }
 
     fun win32(name: String, ok: Boolean, extra: String = "") {
@@ -71,6 +80,82 @@ internal object DesktopTrace {
             return
         }
         event("first Compose draw completed")
+    }
+
+    fun onFirstStationRows(countryCode: String, count: Int) {
+        if (!firstStationRowsLogged.compareAndSet(false, true)) {
+            return
+        }
+        event("first station rows drawn", "country=$countryCode count=$count")
+    }
+
+    fun shutdown() {
+        odsThread?.interrupt()
+    }
+
+    private fun emit(message: String) {
+        val line = format(message)
+        System.err.println(line)
+        System.err.flush()
+        if (odsFailed.get()) {
+            return
+        }
+        if (!odsQueue.offer(line)) {
+            System.err.println(format("OutputDebugString queue full; event remains on stderr"))
+            System.err.flush()
+        }
+    }
+
+    private fun startOdsSink() {
+        if (!odsStarted.compareAndSet(false, true)) {
+            return
+        }
+        val thread = Thread({
+            val sinkStart = System.nanoTime()
+            val sink = try {
+                DebugOutput.INSTANCE
+            } catch (ex: Exception) {
+                odsFailed.set(true)
+                odsQueue.clear()
+                System.err.println(format("OutputDebugString init failed ${ex.javaClass.simpleName}: ${ex.message}"))
+                System.err.flush()
+                return@Thread
+            }
+            val initMs = (System.nanoTime() - sinkStart) / 1_000_000L
+            System.err.println(format("OutputDebugString init end spanMs=$initMs thread=${Thread.currentThread().name}"))
+            System.err.flush()
+            try {
+                sink.OutputDebugStringW(format("OutputDebugString init end spanMs=$initMs"))
+            } catch (_: Exception) {
+            }
+            drainOds(sink)
+        }, "desktop-trace-ods")
+        thread.isDaemon = true
+        odsThread = thread
+        thread.start()
+    }
+
+    private fun drainOds(sink: DebugOutput) {
+        try {
+            while (!Thread.currentThread().isInterrupted) {
+                val line = odsQueue.poll(250, TimeUnit.MILLISECONDS) ?: continue
+                try {
+                    sink.OutputDebugStringW(line)
+                } catch (ex: Exception) {
+                    System.err.println(format("OutputDebugString failed ${ex.javaClass.simpleName}: ${ex.message}"))
+                    System.err.flush()
+                }
+            }
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
+        while (true) {
+            val line = odsQueue.poll() ?: break
+            try {
+                sink.OutputDebugStringW(line)
+            } catch (_: Exception) {
+            }
+        }
     }
 
     private fun format(message: String): String {

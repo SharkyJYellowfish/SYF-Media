@@ -36,11 +36,14 @@ internal object DesktopRuntime {
         System.setProperty("sun.java2d.uiScale", "1")
         System.setProperty("sun.awt.noerasebackground", "true")
         System.setProperty("skiko.renderApi", "SOFTWARE")
+        DesktopTrace.event("runtime properties set")
 
         val reader = System.`in`.bufferedReader(StandardCharsets.UTF_8)
         DesktopTrace.event("protocol listening")
         System.err.println("applet-desktop: listening")
         System.err.flush()
+        StartupWarmup.start()
+        StartupProfiler.startIfEnabled()
 
         while (true) {
             val line = reader.readLine() ?: break

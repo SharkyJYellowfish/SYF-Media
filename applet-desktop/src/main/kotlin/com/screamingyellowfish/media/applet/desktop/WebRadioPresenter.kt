@@ -9,6 +9,7 @@ import com.screamingyellowfish.media.applet.desktop.radio.StationLoader
 import com.screamingyellowfish.media.engine.AppScreen
 import com.screamingyellowfish.media.engine.Engine
 import com.screamingyellowfish.media.engine.StationCatalog
+import javax.swing.SwingUtilities
 
 /**
  * Compose-facing navigation over the shared engine instance.
@@ -29,7 +30,11 @@ internal class WebRadioPresenter(
 
     init {
         engine.stationCatalog.addListener {
-            refreshStations()
+            if (SwingUtilities.isEventDispatchThread()) {
+                refreshStations()
+            } else {
+                SwingUtilities.invokeLater { refreshStations() }
+            }
         }
         ensureBrowseRoot()
     }
@@ -57,11 +62,6 @@ internal class WebRadioPresenter(
     fun retryStations() {
         val list = screen as? AppScreen.StationList ?: return
         loader.request(list.countryCode, retry = true)
-    }
-
-    fun loadMoreStations() {
-        val list = screen as? AppScreen.StationList ?: return
-        loader.request(list.countryCode, loadMore = true)
     }
 
     fun ensureBrowseRoot() {

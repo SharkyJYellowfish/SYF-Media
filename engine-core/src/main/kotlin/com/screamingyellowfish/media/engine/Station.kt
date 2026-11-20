@@ -34,4 +34,11 @@ interface StationDirectory {
     ): StationFetchResult
 }
 
-const val StationPageSize = 100
+/**
+ * Every station request uses this page size: four visible full-width rows
+ * plus four extra. First, subsequent, retry, and resume requests all send
+ * limit=8. Offsets still advance by raw server rows.
+ */
+const val StationVisibleRows = 4
+const val StationFirstBatchExtraRows = 4
+const val StationBatchSize = StationVisibleRows + StationFirstBatchExtraRows
