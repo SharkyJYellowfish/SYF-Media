@@ -1,0 +1,1012 @@
+Yes. Google provides an official framework for this: the Android for Cars App Library, primarily the Jetpack androidx.car.app APIs. An Android application installed on your phone can expose an Android Auto component, and Android Auto discovers that component and renders its car-specific UI on the vehicle display. Android Developers
+
+Android for Cars App Library documentation
+
+The architecture is somewhat unusual. Your app does not get an arbitrary Android Activity canvas on the car display. You implement a CarAppService, return Screen objects containing Google-defined Template objects, and the Android Auto host renders them. That gives Google fairly tight control over what can appear while you're driving. Android Developers
+
+The particularly interesting part, given your previous Nest question, is that IoT is explicitly a supported Android Auto application category:
+
+<service
+    android:name=".MyCarAppService"
+    android:exported="true">
+
+    <intent-filter>
+        <action android:name="androidx.car.app.CarAppService" />
+        <category android:name="androidx.car.app.category.IOT" />
+    </intent-filter>
+
+</service>
+
+Google describes androidx.car.app.category.IOT as allowing users to take relevant actions on connected devices from within the car. The other current Car App Library categories include navigation, POI, weather, media, messaging, and calling. Android Developers
+
+So, for example, you could write your own Android app whose Android Auto interface contains something conceptually like:
+
+┌──────────────────────────────┐
+│           My Home                       │
+├──────────────────────────────┤
+│ Thermostat                              │
+│        72°F                             │
+│                                         │
+│      [  -  ]   [  +  ]                  │
+│                                         │
+│ Garage Door       CLOSED                │
+│                                         │
+│ Outside Lights     OFF                  │
+└──────────────────────────────┘
+
+You wouldn't draw that screen pixel-by-pixel. You'd describe it using the available Android Auto templates—`PaneTemplate`, ListTemplate, GridTemplate, actions, rows, toggles where permitted, etc.—and Android Auto would render it. Android Developers
+
+There are also Car Hardware APIs that can expose certain vehicle information and sensors to an Android Auto application, subject to permissions and what the vehicle/host actually provides. Those arrived with Car App API level 3. 
+
+The important restriction
+-------------------------
+
+Google controls which categories of applications can be distributed for Android Auto, and the application has to satisfy the appropriate car-app quality requirements before Google Play will distribute the Android Auto portion. The current September 2026 documentation specifically lists IoT as supported on both Android Auto and Android Automotive OS. Android Developers
+
+For development on your own phone/car, however, Google provides the Desktop Head Unit (DHU) and Android Auto developer mode specifically for testing applications before Play approval. Android Developers
+
+And I suspect the IoT category is where your question is heading. If you're contemplating “I want a couple of controls on my car screen for things Google/Amazon haven't bothered integrating properly,” Android Auto actually provides a sanctioned architecture for building exactly that class of application. The next question would be what device you want to control, because the Android Auto half may turn out to be the easy half.
+
+Write my own app
+================
+
+For the kind of app we were discussing—an **IoT app built with the Android for Cars App Library**—there is an important catch.
+
+You can absolutely **write it privately and install the APK on your own Android phone**. The problem is getting that private build to appear on the screen of your **real car through Android Auto**.
+
+Google's current documentation says Car App Library apps running on a real vehicle must come from a **trusted source**. Google currently identifies Google Play and ONE store as trusted sources. More importantly, Android Auto's developer option called **“Unknown sources” explicitly does not apply to apps built with the Android for Cars App Library**. [Android Developers](https://developer.android.com/training/cars/testing?authuser=0000\&utm_source=chatgpt.com)
+
+There is, however, a useful loophole for development that may give you what you actually want:
+
+**Google Play Internal App Sharing or an Internal Test Track.**
+
+Google explicitly says these can be used to put an Android Auto app onto your own device and test it in a real vehicle **without going through the normal Google Play review process**. [Android Developers](https://developer.android.com/training/cars/testing?authuser=0000\&utm_source=chatgpt.com)
+
+So your choices look roughly like this:
+
+|-------------------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------|
+| What you want                                                     | Possible?                                                                                                             |
+|-------------------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------|
+| Write your own Android Auto IoT app                               | Yes                                                                                                                   |
+|                                                                   |                                                                                                                       |
+| Keep the source private                                           | Yes                                                                                                                   |
+|                                                                   |                                                                                                                       |
+| Install the APK directly on the phone                             | Yes                                                                                                                   |
+|                                                                   |                                                                                                                       |
+| Test it with Google's Desktop Head Unit                           | Yes [Android Developers](https://developer.android.com/training/cars/testing/dhu?authuser=19\&utm_source=chatgpt.com) |
+|                                                                   |                                                                                                                       |
+| Sideload a Car App Library APK and have your actual car accept it | **No, under Google's supported mechanism**                                                                            |
+|                                                                   |                                                                                                                       |
+| Put it in a private/internal Play test and use it in your car     | **Yes**                                                                                                               |
+|                                                                   |                                                                                                                       |
+| Publish it publicly in Play                                       | Optional                                                                                                              |
+|                                                                   |                                                                                                                       |
+| Normal public Play review required for your private test          | **No**                                                                                                                |
+|-------------------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------|
+
+That last distinction changes my answer to your original question considerably.
+
+If your objective is something like **“I want to write Stacy's little home-control panel, install it on my S24+, and have it appear in my own car; I have zero interest in distributing the thing”**, you can do that through a **Google Play internal test distribution**. You don't have to turn it into a public product or invite the world to install it.
+
+The irritating part is that Google Play still sits in the deployment path between your private build and your car. [Android Developers](https://developer.android.com/training/cars/testing?authuser=0000\&utm_source=chatgpt.com)
+
+And given that you're contemplating a Nest control application, there is another architectural question worth investigating before writing a line of Android code: **whether Google's Nest Device Access API will let your private application perform the thermostat operations you want.** That could be the more consequential restriction.
+
+Enphase
+=======
+
+Yes. That first app looks quite feasible, and there is a pleasant surprise on the Enphase side: you probably wouldn't have to pay anything initially.
+
+Enphase's current v4 developer program has a Watt plan at $0, available to homeowners and developers. It includes site-level production monitoring and site-level consumption monitoring, with 1,000 API calls per month and a 10-calls/minute limit. Authentication is OAuth 2.0, with the Enphase system owner authorizing access. Enlighten Systems API
+
+Enphase API developer plans
+
+For what you're describing, site-level data is probably sufficient. You don't need individual microinverter telemetry to put something useful on the dashboard. You could display something along the lines of:
+
+HOME SOLAR
+
+Production       4.72 kW
+Consumption      2.31 kW
+Grid             -2.41 kW
+
+Today            28.6 kWh
+
+And Android Auto is a surprisingly good fit
+-------------------------------------------
+
+Google explicitly defines the Android Auto IOT category as applications dealing with physical objects and sensors that exchange data with other systems. Google provides GridTemplate and the other Car App Library templates for these applications, and IoT applications are permitted to operate while driving when they conform to the driver-distraction rules. Android Developers
+
+So the architecture can be quite clean:
+
+             Enphase Cloud
+                  │
+              REST/JSON
+                  │
+                  ▼
+        ┌──────────────────┐
+        │ Android phone app       |
+        │                         │
+        │ Enphase OAuth           │
+        │ API client              │
+        │ data model              │
+        └────────┬─────────┘
+                    │
+          Car App Library
+                    │
+                    ▼
+        ┌──────────────────┐
+        │   Android Auto          │
+        │                         │
+        │  Solar  4.72 kW         │
+        │  Load   2.31 kW         │
+        │  Grid   -2.41 kW        │
+        └──────────────────┘
+
+I'd make the ordinary Android phone application the real application, with the Android Auto CarAppService as another presentation layer over the same data model. That keeps all Enphase authentication, token refresh, API access, caching, etc. independent of Android Auto.
+
+There's one engineering wrinkle with the free Enphase tier. 1,000 calls/month is only about 33 calls/day. You couldn't poll the cloud every few seconds while driving. Enlighten Systems API
+
+That doesn't kill the idea. It changes the design. The app could cache the most recently retrieved measurements and refresh at a deliberately modest interval. If you used 30 calls/day, for example, you could refresh roughly every 30 minutes during a 15-hour active period and remain around 900/month.
+
+For a public application, I'd also expose the age of the measurement:
+
+Production
+4.72 kW
+
+Updated 6 min ago
+
+That prevents a cached number from masquerading as instantaneous telemetry.
+
+Enphase's next developer tier is $249/month, which would make absolutely no economic sense for a hobby/free Android Auto application unless you eventually had enough users or some other reason to monetize it. That tier provides 50,000 calls/month, device-level monitoring and streaming access. Enlighten Systems API
+
+There is another possibility worth investigating before accepting the cloud polling limitation: talking directly to the Enphase IQ Gateway/Envoy on the homeowner's LAN. Enphase systems have historically exposed local telemetry through the gateway, although authentication and supported local interfaces have changed substantially across firmware generations. For your own house, that could potentially give the phone application much fresher telemetry whenever you're home, while the cloud API supplies data once you've driven away.
+
+But as a public Android Auto app, your proposed architecture is perfectly credible:
+
+Enphase OAuth → Enphase Monitoring API → Android app → Android for Cars App Library → Android Auto.
+
+And publishing it doesn't require that you turn it into a commercial undertaking. You could make it a free utility, put it through Google's car-app review, and use the exact same release yourself.
+
+There's also something appealingly appropriate about having Production / Consumption / Grid sitting on a car dashboard. Those three numbers can be conveyed at a glance, which is precisely the sort of low-interaction information display that Google's automotive UI constraints favor.
+
+All Inverters
+-------------
+
+Yes. That changes the Enphase requirement materially.
+
+What you want is microinverter-level production, so the application could represent roughly 20 panels individually and make an underperforming unit conspicuous. Enphase's API calls this device-level monitoring, and their current developer-plan page puts that capability in the Kilowatt tier, currently $249/month. The free Watt tier provides site-level production and consumption, without device-level monitoring. 
+
+That price makes the official cloud API rather unattractive for a personal utility.
+
+There is another route I would investigate seriously before paying Enphase anything: your local IQ Gateway/Envoy. The gateway already communicates with every microinverter and collects per-inverter telemetry. Depending on your Envoy/IQ Gateway generation and firmware, local endpoints can expose inverter production data. Newer firmware uses token-based authentication tied to Enphase credentials, so this requires some careful investigation rather than relying on the older /production.json recipes scattered around the Internet.
+
+If we can get the individual inverter data locally, I'd envision the Android Auto screen as something like:
+
+SOLAR ARRAY                    4.83 kW
+
+[ 251W ] [ 247W ] [ 255W ] [ 249W ] [ 253W ]
+[ 246W ] [ 250W ] [  83W ] [ 252W ] [ 248W ]
+[ 254W ] [ 249W ] [ 251W ] [ 247W ] [ 250W ]
+[ 245W ] [ 252W ] [ 248W ] [ 253W ] [ 249W ]
+
+                 ⚠ Panel 8 — 83 W
+
+And I agree with your reason for wanting it. Aggregate production conceals exactly the failure you're interested in. An array producing 4.6 kW instead of 4.8 kW doesn't immediately tell you anything useful; nineteen microinverters around 250 W and one producing 83 W certainly does.
+
+I'd make the fault detection somewhat smarter than a fixed wattage threshold, too. Compare each inverter with its peers under the same conditions:
+
+                  Pi
+Ri = ---------------------------
+         median(P1,....,P20)
+
+An inverter consistently running at, say, 35% of the array median becomes interesting regardless of whether the array happens to be producing 1 kW or 5 kW at that moment. You could also account for known panel orientation or shading if your roof has multiple planes.
+
+There is one architectural complication with local Envoy access and Android Auto: once you've driven away from your house, the phone is no longer on the Envoy's LAN. That can be solved cleanly with a tiny home-side service that reads the Envoy and exposes your telemetry securely to the phone. Since you're a developer, that's probably considerably preferable to handing Enphase $2,988/year for twenty numbers.
+
+Before deciding anything about the Android Auto UI, I'd identify your exact Enphase gateway model and firmware and determine precisely what per-microinverter information we can retrieve locally today. That tells us whether the $249/month API problem can simply be engineered out of existence.
+
+Actual Inverter Panel
+---------------------
+
+Yes. Seeing the actual Enphase array view clarifies what you have in mind. You have roughly 20 IQ7X microinverters, and Enphase already knows both the physical layout and the production attributable to each device. The official v4 API explicitly exposes microinverter-level telemetry through endpoints of the form /systems/{system_id}/devices/micros/{serial_no}/telemetry. Enlighten Systems API
+
+For a phone application, you could make a very close functional analogue of this screen using your own UI. There is no need to copy Enphase's artwork or visual design. Your app could obtain the array/device information, associate each microinverter with a panel position, and display your own schematic with each panel's current or daily production.
+
+The Android Auto version presents a different UI constraint. Google will not allow us to put this arbitrary graphical layout onto the car screen. Android Auto's Car App Library requires the application to use Google's supplied templates, and IoT is an explicitly supported category. GridTemplate is specifically recommended by Google for IoT applications. Android Developers
+
+So I would separate the two presentations:
+
+PHONE
+
+        ARRAY
+
+  [2.04] [2.06] [2.05]
+  [1.96] [2.01] [2.04]
+  [1.95] [1.99] [2.03]
+             ...
+      47.33 kWh today
+
+
+ANDROID AUTO
+
+       SOLAR ARRAY
+       47.33 kWh today
+
+ ┌────────┐ ┌────────┐ ┌────────┐
+ │  247 W    │ │  252 W    │ │  249 W    │
+ │ Panel 1   │ │ Panel 2│  │ | Panel 3   │
+ └────────┘ └────────┘ └────────┘
+
+ ┌────────┐ ┌────────┐ ┌────────┐
+ │  245 W    │ │   91 W    │ │  251 W    │
+ │ Panel 4│  │ | PANEL 5   │ │ Panel 6   │
+ └────────┘ └────────┘ └────────┘
+                  ↑
+             anomalous
+
+The Android Auto representation could retain the one-tile-per-panel concept, even though Google's GridTemplate determines the actual layout and appearance. Google handles screen dimensions, touch targets and driver-distraction requirements. Google for Developers
+There is one bigger problem
+Your screenshot actually reinforces why the $249/month Enphase API tier is absurd for this particular application.
+
+Enphase confirms that the free Watt plan gives you system and site-level production. Device-level monitoring requires Kilowatt at $249/month. Enlighten Systems API
+
+Yet your ordinary homeowner Enphase application is already receiving the information necessary to produce the screen you showed me.
+
+That gives us three separate data-source questions worth distinguishing:
+1. Official public Enphase API — documented and suitable for a publicly distributed application, but Enphase wants $249/month for microinverter-level data. Enlighten Systems API
+2. Local IQ Gateway interface — potentially lets us obtain the microinverter data directly from your equipment without the developer subscription.
+3. Private API used by the Enphase Android application itself — your screenshot establishes that the app obtains this information somehow. We could inspect the network/API behavior to determine what Enphase's own client is requesting. That would be useful research even if we ultimately decide that a public application should stay entirely on documented interfaces.
+And there's another interesting observation in your screenshot: the displayed values are daily energy per microinverter—`1.95 kWh`, 2.02 kWh, etc.—rather than instantaneous watts. That's actually excellent for fault detection. A weak panel becomes apparent from its accumulated production relative to neighboring panels, without needing high-frequency polling.
+
+For example, most of your screenshot appears to be clustered around roughly 1.9–2.06 kWh today. A panel showing 0.8 kWh in that same physical group would immediately stick out.
+
+I'd therefore make the eventual app do both:
+
+Array view: spatial representation resembling your actual roof layout.
+
+Health view: rank the microinverters by deviation from comparable neighbors, so you don't have to stare at twenty numbers looking for the odd one.
+
+The first technical investigation I would do is therefore identify exactly how the Enphase app obtains the data shown in this screenshot and what your IQ Gateway exposes locally. That will tell us whether this project costs $0/month or $249/month before we spend any time on Android Auto.
+
+Bell curve view
+---------------
+
+Yes. And this second view suggests a clean division between the phone app and the Android Auto presentation.
+
+On the phone, I would support essentially the same information Enphase is showing here, implemented with our own presentation:
+- Day / week / month / year / lifetime / custom time ranges.
+- Total energy for the selected period.
+- Comparison against a previous period, such as yesterday and the same date last year.
+- A time-series production graph.
+- Timestamp showing the age of the data.
+- The separate Array view with production by individual microinverter.
+The graph is particularly useful. Your screenshot shows roughly 15-minute production buckets and a very clean solar production curve. That gives us considerably more diagnostic information than the 47.3 kWh daily total. A transient production problem, clipping, shading, an inverter dropping out for part of the day, and similar phenomena become visible.
+Android Auto
+Here I would be considerably more selective because of Google's template restrictions and because you're looking at it while driving.
+
+I'd envision the primary Android Auto screen along these lines:
+
+SOLAR
+
+Today
+47.3 kWh
+
+Current production
+6.2 kW
+
+Last update
+18 minutes ago
+
+[ Array Health ]
+[ Production ]
+
+Array Health could lead to something like:
+
+ARRAY HEALTH
+
+20 of 20 producing normally
+
+Lowest relative production
+Panel 17       94%
+
+[ View Panels ]
+
+And the panel grid gives you the individual inverter values.
+
+For the historical production graph, Android Auto becomes awkward. The Car App Library doesn't give us a general-purpose charting surface where we can draw an arbitrary bar chart like the one in your screenshot. I'd keep the beautiful historical graph in the phone application, while translating its useful information into template-compatible rows and grids for Android Auto.
+
+There is also an opportunity here that I think is more useful in the car than reproducing the Enphase application verbatim. The Android Auto app could tell you:
+
+SOLAR
+
+Producing             6.2 kW
+Today                 47.3 kWh
+
+Array health          NORMAL
+20 / 20 panels online
+
+Expected today        51–55 kWh
+Yesterday             47.5 kWh
+
+Last update           7:22 PM
+
+The phone application remains the analytical instrument; the car interface becomes the instrument panel.
+
+Your two screenshots also tell us fairly precisely what data we'd want from Enphase. Before designing anything further, I'd want to investigate the API itself and make a table of each datum required by these two screens, which Enphase endpoint supplies it, which subscription level permits it, and whether the IQ Gateway can provide the same datum locally. That would expose the real feasibility of the project before you commit any development time.
+
+Version 1
+---------
+
+For a version 1, I'd keep it very close to the information you're already using:
+
+Android phone app: today's total production, today's production graph, and the array view showing today's kWh for each panel.
+
+Android Auto: today's total production plus the individual panel values, probably through a GridTemplate.
+
+That gets you the two things you actually care about: “How much did my system produce today?” and “Are all my panels behaving normally?”
+
+We can dispense with week/month/year/lifetime, historical comparisons, weather, predictions, sophisticated diagnostics, and consumption entirely. The app can grow later.
+
+In fact, your screenshot suggests an even simpler first Android Auto screen:
+
+SOLAR — TODAY
+
+Total: 47.33 kWh
+
+Panel  1    1.95 kWh
+Panel  2    2.02 kWh
+Panel  3    2.05 kWh
+Panel  4    1.97 kWh
+...
+Panel 20    1.95 kWh
+
+Updated 18 min ago
+
+The important technical problem now becomes very sharply defined: Can we obtain today's accumulated energy for each IQ7X through a reasonably priced/supported interface?
+
+That's the thing I'd investigate next, because everything downstream of that is straightforward Android development.
+
+GUI version
+-----------
+
+Then my proposed Android Auto screen was offensively dull. Your array view is the right conceptual model.
+
+The interesting constraint becomes: how much GUI can we persuade Android Auto to let us have? The phone app can have the full spatial array, animated production, graphs, drill-down on a panel, whatever you want. Android Auto's templating system is where Google starts acting like an overprotective UI architect.
+
+For V1, I'd still keep the data simple—today only—but make the presentation rich. A panel-centric display where relative production is visually apparent gives you useful information before you've consciously read any numbers. The Enphase screen already demonstrates that rather well.
+
+I'd therefore separate “simple V1” from “simple GUI.” Twenty panels, today's kWh on each, array total, data age, and perhaps a visual indication of relative output. That's a small data model with a GUI worth designing.
+
+SIRIUS XM
+=========
+
+Yes. And the maddening part is that Android Auto already has exactly the controls SiriusXM should be using.
+
+For an Android Auto media app, Android's MediaSession/Media3 architecture has standard previous and next transport commands. The media app determines what those commands mean. Android Developers
+
+So your desired interface is completely ordinary:
+
+                 70s on 7
+             Fleetwood Mac
+                 Dreams
+
+          ◀       ❚❚       ▶
+       previous          next
+       favorite         favorite
+       channel          channel
+
+Your ▶ operation could simply advance through your selected channel list, rather than making you navigate back into a channel browser:
+
+70s on 7
+    ↓
+80s on 8
+    ↓
+Classic Rewind
+    ↓
+Classic Vinyl
+    ↓
+The Bridge
+    ↓
+70s on 7
+
+Likewise, ◀ walks backward through that same circular list. Android Auto supports media browsing plus playback through MediaLibraryService/`MediaSession`, and Google explicitly supports previous/next media-item operations. Android Developers
+
+There is even considerably more GUI latitude here than I was giving the Enphase application. Google now supports templated media apps through the Car App Library when you want a more customized media browsing/playback experience. Android Developers
+The hard part is SiriusXM
+Writing the Android Auto front end is straightforward. Getting authorized SiriusXM audio and channel metadata into our application is the problem.
+
+We cannot write an Android Auto application that simply reaches inside the installed SiriusXM application and tells it, “change to the next channel in Stacy's list.” Android's MediaController can control another application's active MediaSession only under the permissions and commands that application exposes; SiriusXM remains the owner of its session and streaming implementation. Android Developers
+
+If SiriusXM exposes an authenticated streaming/API interface to third-party developers, then we can write the whole replacement client. If it doesn't, we're constrained by whatever controls their existing Android application exposes.
+
+There is consequently a very worthwhile experiment before contemplating a replacement SiriusXM client:
+
+Inspect the SiriusXM app's active MediaSession and see what commands it advertises.
+
+If SiriusXM already exposes COMMAND_SEEK_TO_NEXT_MEDIA_ITEM / COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM, or useful custom commands, we may be able to build a small controller around its existing playback rather than implementing SiriusXM streaming ourselves. Media3 specifically supports controllers discovering the commands made available by a media session. Android Developers
+
+And there is another possibility I would test immediately: your car's steering-wheel next/previous buttons while SiriusXM is playing through Android Auto. Those normally generate media transport events. If SiriusXM responds to them by changing channels, then SiriusXM already implemented the operation you want and simply failed to put the corresponding buttons in its own Android Auto UI.
+
+That would be a particularly ridiculous—and potentially very exploitable—design mistake.
+
+Exactly. For the SiriusXM project, the ideal result may be no new GUI at all.
+
+You want SiriusXM to continue doing everything it currently does: authentication, streaming, artwork, metadata, playback, and its existing Android Auto interface. The only missing behavior is:
+
+Previous → previous channel in your chosen sequence
+Next → next channel in your chosen sequence
+
+If SiriusXM's Android app exposes enough through its MediaSession, a tiny companion/controller app could potentially provide those operations. At that point the interesting investigation is the SiriusXM Android app's media session: what standard transport commands it advertises, what it does when it receives next/previous, and whether changing channels is exposed as a standard or custom session command.
+
+There's also a distinction from the Enphase project: this SiriusXM utility might not need to be an Android Auto app at all. If it can control SiriusXM's existing media session from the phone, the Android Auto host or steering-wheel transport controls may already provide the buttons. The utility's job would simply be to translate those events into SiriusXM channel changes.
+
+That is where I would start. If SiriusXM exposes the necessary hook, this could be a wonderfully small piece of software.
+
+No API
+------
+
+Potentially, but there is a significant distinction between having a SiriusXM streaming account and SiriusXM providing a supported API for third-party clients.
+
+I checked their current public material. I cannot find a public SiriusXM developer API that lets an ordinary subscriber authenticate and then do something like:
+
+GET /channels
+POST /player/tune/25
+GET /now-playing
+
+Their subscriber agreement describes streaming through their service and apps, and their terms specifically restrict reverse engineering or manipulating the technology used to receive the service. SiriusXM So I would not base a publicly distributed app on reverse-engineering SiriusXM's private streaming protocol.
+
+There is a considerably cleaner avenue for what you want, though: control the existing SiriusXM Android app rather than receive SiriusXM directly.
+
+Android's MediaSession system exists specifically so external controllers, physical media buttons, Android Auto, etc. can send transport commands to a media application. Android Developers SiriusXM already has to participate in that machinery to work properly with Android Auto.
+
+The experiment I would run first is therefore very small:
+
+While SiriusXM is playing, determine what its active MediaSession exposes and what happens when we issue skipToNext() / skipToPrevious() (or the Media3 equivalents).
+
+There are three possible outcomes. If SiriusXM interprets those as next/previous channel, we're basically finished: your utility can be tiny. If it interprets them as next/previous track within the current channel, that doesn't accomplish your goal. If it doesn't advertise those commands, we'd then inspect whether it publishes any custom session commands for channel navigation. Android explicitly supports applications exposing custom commands through their media sessions. Android Developers
+
+And your SiriusXM credentials may never enter our program. SiriusXM's own app remains logged into your account and does all the proprietary work; our code becomes a remote control.
+
+I would test the MediaSession route before spending another minute thinking about a SiriusXM API. It directly attacks the one defect you're trying to fix.
+
+Web Radio
+=========
+
+Yes. This third app is the cleanest fit for Android Auto of the three. Google explicitly supports Internet radio as an Android Auto audio media application. Android Developers
+
+The architecture can be entirely independent of Audi:
+
+Internet radio directory
+        │
+        ▼
+Android phone app
+        │
+        ├── Country
+        │     ├── United States
+        │     ├── Canada
+        │     └── Germany
+        │
+        ├── Genre
+        │     ├── Alternative
+        │     ├── Classical
+        │     ├── Jazz
+        │     └── News
+        │
+        └── Favorites
+              ├── KROQ
+              ├── CBC Music
+              └── ...
+        │
+        ▼
+Media3 / ExoPlayer
+        │
+        ▼
+Android Auto
+        │
+        ▼
+Audi audio system
+
+The phone does the Internet work and audio streaming. Android Auto provides the car presentation and controls. Google's current architecture uses a MediaLibraryService/`MediaLibrarySession`; Android Auto browses the hierarchy you publish and controls playback through the media session. Android Developers
+Your Audi hotspot
+There is one small architectural correction. The app doesn't particularly care that Audi provides the Internet connection. It sees whatever network Android gives the phone.
+
+So if your phone is connected to the Audi hotspot:
+
+Android app → phone's Wi-Fi → Audi hotspot → Internet → radio stream
+
+The audio then travels through Android Auto to the Audi.
+
+If the phone uses cellular data instead, the application works identically. That is actually desirable because your radio application has no Audi dependency whatsoever.
+And you can have the controls you wanted for SiriusXM
+This application owns its MediaSession, so you decide exactly what Previous and Next mean.
+
+For example, if you're listening within Alternative → United States:
+
+        ◀                   ▶
+ Previous station       Next station
+
+181.FM The Buzz
+        ↓
+KROQ
+        ↓
+KEXP
+        ↓
+...
+
+Or you could have Previous/Next traverse Favorites, which is probably what I'd want while driving.
+
+Android Auto sends playback commands into your MediaSession; because it's your player, you implement their semantics. Android Developers
+You also get a proper browsable GUI
+This is where your GUI instincts get something to chew on.
+
+Android Auto can request a tree from your MediaLibraryService. Google specifically provides onGetLibraryRoot() and onGetChildren() for constructing that hierarchy. Android Developers
+
+So you could expose:
+
+INTERNET RADIO
+
+┌─────────────┐ ┌─────────────┐
+│      ★          │ │      ♫           │
+│  Favorites       │ │    Genre         │
+└─────────────┘ └─────────────┘
+
+┌─────────────┐ ┌─────────────┐
+│      🌐         │ │      ⌕           │
+│   Country        │ │    Search        │
+└─────────────┘ └─────────────┘
+
+Then:
+
+Genre
+  → Alternative
+      → KROQ
+      → 181.FM The Buzz
+      → KEXP
+  → Classical
+  → Jazz
+  → Oldies
+
+Android Auto handles the driver-safe rendering, while you control the information architecture, station artwork, metadata, hierarchy, search and playback behavior. Google's media-browser architecture expressly supports browse trees, artwork and browsable search results. Android Developers
+
+Google also now has the newer templated media-app route, which provides substantially greater control over the browsing/playback experience than the traditional media browser interface. The current MediaPlaybackTemplate arrived in Car App API 8. Android Developers
+The missing component is the station directory
+You don't need Audi's station database. We'd choose an independent Internet-radio directory/API containing station names, stream URLs, countries, genres/tags, logos and preferably now-playing metadata where available.
+
+That part deserves some investigation because there are several public/open radio directories, and the quality of their metadata and stream URLs varies considerably.
+
+But technically, yes: this application is entirely practical, and unlike the Enphase project there isn't an obvious $249/month API roadblock. It is almost a textbook Android Auto media application:
+
+radio directory → stream URL → ExoPlayer → MediaSession → Android Auto.
+
+And since it's your media session, we can put the damned Previous Station and Next Station behavior exactly where it belongs.
+
+Current song playing
+--------------------
+
+Yes, provided the station supplies now-playing metadata, which many Internet radio stations do.
+
+The common case is an Icecast/Shoutcast stream carrying ICY metadata. The player requests metadata, and the stream periodically supplies a StreamTitle, typically something like:
+
+Fleetwood Mac - Dreams
+
+Android's current Media3/ExoPlayer stack understands this directly. IcyInfo exposes the current stream title, while IcyHeaders exposes station-level information such as station name and genre. Android Developers
+
+So our Android Auto playback screen could naturally show:
+
+KROQ
+
+Depeche Mode
+Enjoy the Silence
+
+        ◀      ❚❚      ▶
+
+When the station changes its metadata, we update our MediaSession metadata and Android Auto updates its now-playing display.
+
+There will be station-by-station variation. Some streams provide artist + song, some provide a program name, some provide malformed information, and some provide nothing. HLS streams may carry timed metadata through a different mechanism, which Media3 can also process depending on the stream format. Daybrite
+
+This also affects which station-directory service I'd choose. For example, Radio Browser gives us station name, country, language, tags/genres, favicon, codec, bitrate, and resolved stream URLs. Radio Browser API We can get the current song primarily from the actual audio stream, so the directory doesn't have to maintain song information itself.
+
+That produces a very nice division of labor:
+
+Directory: “Here are 437 alternative-rock stations in the United States.”
+
+Stream: “You're listening to KROQ, and right now it's Depeche Mode — Enjoy the Silence.”
+
+Our app: presents both, manages favorites, and makes ◀ and ▶ mean previous/next station.
+
+And because we own the player and MediaSession, we have considerably more control over that experience than we would ever have trying to bend SiriusXM's application to our will.
+
+Amazon Music
+============
+
+Yes. In fact, Amazon has an API whose model maps remarkably well onto what you want. The catch is access: the Amazon Music Web API is currently a closed beta, and Amazon requires approval/certification for integrations. Amazon Developer
+
+The API can retrieve a user's library and playlists, and Amazon has a specific My Library Playlists view. Its playback API can create a playback session from a playlist/container, retrieve the current track, previous tracks, next tracks, and the playback queue. Amazon Developer
+
+So if Amazon granted us access, your UI idea is entirely reasonable. I'd probably give you four navigation controls:
+
+                MY PLAYLIST
+             37 / 143 tracks
+
+               Current Song
+                  Artist
+
+        |◀◀       ◀       ▶       ▶▶|
+         -10       -1      +1       +10
+
+Or, since you're designing it, perhaps something visually better than my ASCII engineering panel.
+
+The important point is that ±10 doesn't have to correspond to an Amazon playback primitive. Your application knows that you're at index 37 in a 143-item playlist. Pressing +10 selects index 47 and tells the playback system to start there. Likewise -10, first, last, page forward, or whatever navigation model you decide is sensible.
+
+Android Auto also permits media apps to advertise preferred CommandButtons, including custom commands, although the Android Auto controller ultimately decides which controls it will render. Media3 specifically documents Android Auto support for custom commands. Android Developers
+The Amazon complication
+Amazon's new Web Playback API is tantalizingly close to what we need. It supports Amazon Music Free, Prime and Unlimited accounts, playback queues, playlist/container context, Widevine DRM and authenticated playback. Amazon Developer
+
+But Amazon currently labels those playback APIs closed beta. Their program documentation says developers should contact Amazon to request access, and an Amazon Music integration has to be validated and approved before distribution. Amazon Developer
+
+So I would treat this differently from our Internet-radio application:
+
+Internet radio: we can simply build it.
+
+Enphase: we need to solve the per-inverter data-access issue.
+
+Amazon Music: the technical API we want actually exists, but we need Amazon to let us use it.
+
+There is also the same avenue we identified with SiriusXM: controlling Amazon Music's existing Android MediaSession. That would avoid implementing Amazon's DRM playback stack. It probably won't give us arbitrary access to all 143 entries of an Amazon playlist, however, so I would investigate both possibilities before deciding the architecture.
+
+And your complaint suggests another UI solution I'd want to prototype. With 150 tracks, ±10 is useful, but direct positional navigation could be even nicer: a coarse scrollbar or page selector giving you 1–25, 26–50, 51–75, etc., followed by the ordinary list. Whether Android Auto's media templates will permit a version that is pleasant and passes Google's driver-distraction requirements is the question. The underlying Amazon API has enough structure to support it.
+
+Collapse into one app
+---------------------
+
+Yes. Architecturally, I think one media app with three selectable sources is the right design. Android Auto sees one MediaLibraryService; behind it, your code presents different providers through a common abstraction. Google's Media3 model already wants a tree of browsable and playable MediaItems, so the three sources can look identical to Android Auto even though their backends are completely different. Android Developers
+
+The root could simply be:
+
+MY AUDIO
+
+┌─────────────┐ ┌─────────────┐ ┌─────────────┐
+│ SiriusXM         │ │ Web Radio        │ │ Amazon Music     │
+└─────────────┘ └─────────────┘ └─────────────┘
+
+Internally, I'd probably define something conceptually like:
+
+interface IMediaSource
+{
+    Task<IReadOnlyList<MediaFolder>> GetRootAsync();
+    Task<IReadOnlyList<MediaItem>> GetChildrenAsync(string id);
+    Task PlayAsync(string id);
+
+    Task PreviousAsync();
+    Task NextAsync();
+
+    Task SkipBackwardAsync(int count);
+    Task SkipForwardAsync(int count);
+
+    NowPlaying Current { get; }
+}
+
+Then implement:
+
+The common Android Auto layer doesn't particularly care whether a MediaItem represents a radio station, SiriusXM channel, Amazon playlist, or Amazon track.
+
+The controls can also be context-sensitive. Media3 permits custom session commands and Android Auto can receive them. Android Developers
+
+So Web Radio might give you:
+
+      ◀ station     ▶ station
+
+SiriusXM:
+
+      ◀ channel     ▶ channel
+
+and Amazon:
+
+      -10     ◀ track     ▶ track     +10
+
+That is a much cleaner architecture than three Android Auto apps.
+
+There is one significant technical asymmetry. Web radio is ours from end to end. Amazon could become ours from end to end if Amazon grants Web API access; its current closed-beta API exposes playlists and playback queues. Amazon Developer SiriusXM remains the questionable provider, because we haven't established an authorized API that gives us direct channel playback. That provider may ultimately have to control SiriusXM's existing Android media session rather than supply audio to our player.
+
+There's also a wrinkle directly relevant to your complaint about Amazon's 100–150-song lists: Android Auto explicitly doesn't support pagination in its media browser and imposes limits on items displayed at each hierarchy level. Android Developers So your idea of creating artificial ranges such as 1–25, 26–50, 51–75, etc., or using ±10 navigation after playback begins, becomes a technically sensible way of designing around Android Auto's own limitations rather than reproducing Amazon's scrolling problem.
+
+I would therefore think of this project as one “Stacy's Media” Android Auto application with pluggable providers, rather than three separate applications. The Internet-radio provider is the ideal first implementation because we control the entire stack; once its browser, player, metadata and controls work in the Audi, SiriusXM and Amazon become additional provider adapters rather than additional Android Auto projects.
+
+Extending the architecture
+==========================
+
+                    Android Auto
+                         │
+                  Media UI / Shell
+                         │
+                  Provider Manager
+                         │
+          ┌──────────────┼──────────────┐
+          │              │              │
+     Web Radio       SiriusXM       Amazon Music
+      Provider        Provider         Provider
+          │              │              │
+       Internet       Sirius app      Amazon API
+
+Then adding something later becomes:
+
+                         │
+                    New Provider
+                         │
+                    Whatever API
+
+I would actually split the provider interface into capabilities, rather than require every backend to implement operations that make no sense for it. Something along these lines:
+
+interface MediaProvider {
+    val id: String
+    val name: String
+    val capabilities: Set<Capability>
+
+    suspend fun root(): MediaNode
+    suspend fun children(node: MediaNode): List<MediaNode>
+    suspend fun play(item: MediaItem)
+
+    fun nowPlaying(): Flow<NowPlaying>
+}
+
+interface SequentialNavigation {
+    suspend fun next()
+    suspend fun previous()
+}
+
+interface IndexedNavigation {
+    suspend fun skip(delta: Int)
+}
+
+interface Searchable {
+    suspend fun search(query: String): List<MediaNode>
+}
+
+Then the shell asks the provider what it can do.
+
+Web radio might advertise:
+
+Browse
+Search
+Play
+Previous
+Next
+Favorites
+NowPlaying
+
+Amazon might eventually advertise:
+
+Browse
+Search
+Play
+Previous
+Next
+SkipByN
+Playlists
+Library
+NowPlaying
+
+SiriusXM could advertise whatever capabilities we discover are actually accessible.
+
+That also gives your GUI an elegant property: controls derive from capabilities rather than source identity. The shell doesn't contain logic saying if (provider == AMAZON) show +10. It sees IndexedNavigation and offers the appropriate control.
+Third-party providers
+This is where it gets particularly interesting. You could publish a provider SDK separately from the application.
+
+For example:
+
+org.example.carmedia.api
+
+    MediaProvider
+    MediaNode
+    MediaItem
+    NowPlaying
+    Capability
+    Artwork
+    PlaybackState
+
+Someone could then write:
+
+PlexProvider
+JellyfinProvider
+SubsonicProvider
+MyHomeNASProvider
+BBCProvider
+WhateverSomebodyInventsNextYearProvider
+
+without modifying your application.
+
+Android gives us several mechanisms for discovering another installed APK and communicating with a service exported by it. A bound service using AIDL would be one robust way of establishing the plugin boundary. Your main application could discover providers through an intent action that you define:
+
+<intent-filter>
+    <action android:name=
+        "org.example.carmedia.MEDIA_PROVIDER" />
+</intent-filter>
+
+The shell finds packages advertising that provider service, binds to them, negotiates an API version, obtains capabilities, and incorporates their media hierarchy into its own Android Auto MediaLibrarySession.
+
+That produces something quite powerful:
+
+MY AUDIO
+
+Web Radio
+Amazon Music
+SiriusXM
+Plex                    ← installed plug-in
+My Home Music           ← installed plug-in
+Fred's Obscure Radio    ← installed plug-in
+
+Android Auto itself sees one approved media application.
+There is a Google Play issue I'd design around
+I would keep third-party providers as separately installed APKs, rather than have the application download executable plugin code.
+
+Google Play has policies restricting applications from downloading executable code outside Play. A traditional desktop-style architecture where your program downloads SomeProvider.jar from somebody's website and dynamically loads it would therefore create unnecessary trouble.
+
+An IPC-based provider architecture avoids that. Each provider is an independently installed Android application/service. Your shell communicates with it through the published interface. It doesn't load the provider's executable code into its own process.
+
+That also provides excellent isolation. A badly written provider can crash its process without taking down your Android Auto media service.
+
+I'd also version the protocol immediately:
+
+Provider protocol: 1
+
+Required:
+    GetIdentity
+    GetCapabilities
+    GetRoot
+    GetChildren
+    Play
+    GetPlaybackState
+
+Optional:
+    Search
+    Next
+    Previous
+    Skip
+    Favorites
+    NowPlaying
+
+and make capability negotiation part of connection establishment. That saves considerable pain when version 2 eventually acquires something neither of us has thought of.
+
+There is one policy question I would verify carefully against Google's current Android Auto and Play review rules before committing to the public-plugin aspect: whether Google will approve an Android Auto media shell whose browsable/playable content can be supplied by independently installed third-party services. Technically Android supports the architecture. Play/Android Auto certification gets the final vote on what may appear on the car screen.
+
+Architecturally, though, I think you've arrived at the right abstraction. Android Auto is the presentation host, your application is the media broker, and individual providers are interchangeable adapters. Web radio becomes provider #1 and proves the contract. Everything else then has to conform to that contract rather than infecting the shell with source-specific behavior.
+
+COST
+====
+
+Very little.
+
+For public distribution on Google Play, Google currently charges a one-time $25 developer registration fee for a full-distribution account. It is an account fee rather than a per-app fee, so after paying it you can publish multiple apps under that developer account. Google Help
+
+If your app is completely free and contains no paid digital purchases or subscriptions, there is no recurring Play Store fee and no percentage for Google to take. Google's service fees apply to transactions. Google Help
+
+So for the media application we've been discussing:
+
+Your cost to Google could literally be $25 total.
+
+You could publish the shell, the Web Radio provider, and potentially additional provider apps under the same developer account without another registration charge.
+
+There is also a newer limited-distribution developer account that costs $0, intended for hobbyists and private distribution, but it is restricted to 20 devices. Since you're contemplating making this publicly available and allowing other developers to build providers for it, the $25 full-distribution account makes considerably more sense. Google Help
+
+The larger burden is procedural rather than monetary. A new personal developer account has testing and verification requirements before production release, and an Android Auto application also has to satisfy Google's car-app quality requirements. Google Help
+
+There may eventually be backend-specific costs—Enphase's device-level API being the glaring example—but those would come from the service provider, rather than Google Play.
+
+For the extensible media application itself, $25 once and give it away forever is entirely viable.
+
+Right. This is the same distinction we ran into in that discussion.
+
+The free limited-distribution account can be attractive to a developer who wants to publish under a pseudonym and distribute something privately to a small DID/plural community, but the 20-device ceiling makes it unsuitable for what you're contemplating here.
+
+For this project, the $25 full-distribution account is the sensible route. You can still give the application away; the $25 buys you the ability to distribute it broadly rather than limiting you to a tiny device pool.
+
+And the plugin architecture makes public distribution particularly worthwhile: you can publish the shell and your own providers, while somebody else can write a provider you never anticipated. Their provider can remain their project and their responsibility.
+
+Pseudonym
+=========
+
+That fits this project well, with one important distinction: **your public developer identity can be a pseudonym even though Google will generally require your real identity privately for verification.**
+
+So you could publish the media shell and its providers under a developer identity such as **Screaming Yellow Fish**, or another name created specifically for the project. The Play Store listing would use the developer name you choose rather than requiring the app title to carry your personal name.
+
+Because you're considering the **full-distribution account**, I'd want to check Google's current disclosure rules carefully before you register. Google has tightened developer verification substantially, and there are differences between personal and organization accounts concerning which legal/contact details Google verifies and which details Play displays publicly. The question worth resolving is therefore:
+
+**“Can I operate a full-distribution Play developer account under a pseudonymous public developer name without my legal name, home address, personal phone number, or personal email becoming publicly visible?”**
+
+That's worth answering *before* giving Google the $25, especially since pseudonymity matters to you. I can check the current 2026 Play Console rules and tell you exactly what a user looking at your app would be able to see.
+
+Check Google
+------------
+
+I checked Google's current September 2026 rules. There is an unfortunate answer: you can use a pseudonymous developer name, but a normal personal Play developer account does not give you complete public pseudonymity.
+
+For a personal Play Console account, Google requires your legal name and legal address from a verified Google Payments profile. Your public developer name may be completely different from your legal name and can be changed later. Google Help
+
+For a free app such as the one we're discussing, Google currently displays:
+Information	Public on Google Play?
+Chosen developer/pseudonym	Yes
+Legal name	Yes
+Country	Yes
+Developer email	Yes
+Full home/street address	No
+Personal contact phone	No
+Google contact email	No
+Google contact phone	No
+
+
+Google's own current account-creation documentation explicitly says: “Google will display your legal name, your country … and developer email address on Google Play.” Google Help
+
+So you could have:
+Developer: Screaming Yellow Fish
+
+but somewhere in the developer information Google can still expose the verified legal name. The pseudonym therefore doesn't provide identity separation from someone who deliberately looks at the publisher information.
+Your home address is a different matter
+For a personal account publishing only free applications, Google says the full legal address stays private; users see the country. Your private contact telephone number also stays private. Google Help
+
+If you subsequently monetize the app through Google Play, Google says it will display your full address. Google Help
+
+Since you've already said you have no interest in charging money, that's another good reason to keep this particular developer account entirely noncommercial.
+An organization account doesn't solve it
+I initially wondered whether creating a little publishing entity would provide cleaner separation. Under Google's present rules, that's actually worse for privacy.
+
+Organization accounts publicly display the legal organization name, legal address, developer email and developer phone number. They also require a D-U-N-S number and verification against the organization's information. Google Help
+
+So creating, say, Yellow Fish Software LLC would replace your personal legal name with the organization's identity, but its verified address and telephone information become public. That could be made reasonably private using a legitimate business address and business telephone number, but it introduces considerably more machinery.
+What I would do for this project
+A personal full-distribution account still seems the cleanest arrangement if you're comfortable with the legal-name disclosure:
+
+Public developer name: your chosen pseudonym
+Developer email:       a dedicated project address
+App:                   free
+In-app purchases:      none
+Advertising:           none
+Public address:        country only
+Public phone:          none
+Google verification:   your actual legal identity
+
+The developer email deserves some attention because it is explicitly public and must remain functional. Google Help I'd create an address specifically for the software project rather than using a personal address.
+
+One thing from our earlier DID-app discussion therefore needs correcting: the $25/full-distribution route allows a pseudonymous developer brand, but it does not provide the strong identity pseudonymity that someone might reasonably infer from seeing that brand. The legal-name disclosure is the fly in the ointment.
+
+LLC
+===
+
+Exactly. An LLC would create another public breadcrumb rather than meaningful separation. Someone motivated to connect the developer identity to you could search the entity registration and follow the ownership/filing trail.
+
+For your particular concern—someone using a Play Store project as evidence that you personally are capable of doing software-development work—a personal full-distribution account has the same fundamental problem because Google publicly displays the verified legal name. The pseudonymous developer label provides branding, rather than separation of identity.
+
+The free 20-device account is materially different because Google designed its public identity model with stronger pseudonymous distribution in mind, but of course the 20-device ceiling defeats the purpose of publishing a generally useful Android Auto application.
+
+So there is a genuine tension in Google's current system: broad Play distribution and strong public pseudonymity don't coexist particularly well for an individual developer.
+
+Creating a real legal entity with a name unrelated to your personal name is easy enough. Creating one that cannot ultimately be tied back to you is a much harder proposition, and for Google Play it may not buy what you want.
+
+For a Play organization account, Google requires a D-U-N-S number, an organization name and address, an organization website, and identity verification for an authorized representative. The organization information has to match Dun & Bradstreet's records. Google Help
+
+There are really two different privacy boundaries here:
+
+Google knowing who you are: essentially unavoidable. Even an organization account requires an actual human representative to verify identity. Google Help
+
+A random Play Store user connecting the publisher to you: potentially separable. They would see the organization's legal name and address, developer email and developer phone rather than your personal developer identity. Google says the authorized representative is not externally listed as the account owner. Google Help
+
+So something like:
+
+Yellow Fish Software LLC
+        │
+        ├── business mailing address
+        ├── dedicated telephone number
+        ├── developer@yellowfish...
+        ├── D-U-N-S record
+        └── Google Play developer account
+
+could create useful casual public separation between the software and you.
+
+The weak point is the underlying corporate records. If you form the entity yourself and the state filing or related records identify you as organizer, manager, agent, etc., somebody doing a determined search can potentially walk backward from Yellow Fish Software LLC to you. Using another person's identity or a nominee arrangement whose purpose is to misrepresent who controls the account would create legal and Google-verification problems; Google's rules specifically require accurate developer-account information. Google Help
+
+There may be legitimate ways to structure a California entity so the routine public record contains considerably less personal information, using a commercial registered agent, separate business contact information, and appropriate professional formation services. That's a different proposition from inventing an untraceable legal identity.
+
+And I think there's an important correction to my previous answer: an organization may actually be better for your particular objective than I gave it credit for. The organization itself is quite visible, but the Play listing can identify the organization rather than advertising your personal legal name. The question then becomes how readily California/D&B records connect that organization back to you.
+
+If you want, I can investigate specifically how anonymous a California LLC can legally be in 2026—what California publishes, what D&B publishes, and what a stranger starting with the Play Store listing could realistically discover.
+
+

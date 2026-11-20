@@ -1,0 +1,294 @@
+﻿
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "SyfMedia.DesktopHost", "SyfMedia.DesktopHost\SyfMedia.DesktopHost.csproj", "{010C5852-BBCB-4526-B295-C3428F2E282A}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "app", "app", "{9A498F79-2A22-A927-C89E-BA143030E6E3}"
+	ProjectSection(SolutionItems) = preProject
+		..\app\.gitignore = ..\app\.gitignore
+		..\app\build.gradle.kts = ..\app\build.gradle.kts
+	EndProjectSection
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "src", "src", "{36E916A5-A97C-CD83-F72B-728FFC406496}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "androidTest", "androidTest", "{5F86C35A-746D-0AFA-49E6-9969CB4F308F}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "java", "java", "{B38D9CC9-223B-3F6A-CD6C-CA56420BD10E}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "com", "com", "{B68523C5-5EDD-592A-CD90-B79DD8799F73}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "screamingyellowfish", "screamingyellowfish", "{D9BA4F5E-04AF-87A2-0963-81F146129C65}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "media", "media", "{CA48B88B-C3D1-16F9-32BC-F685415CC8E4}"
+	ProjectSection(SolutionItems) = preProject
+		..\app\src\androidTest\java\com\screamingyellowfish\media\ExampleInstrumentedTest.kt = ..\app\src\androidTest\java\com\screamingyellowfish\media\ExampleInstrumentedTest.kt
+	EndProjectSection
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "main", "main", "{FFE823B4-74F6-A42D-3650-46F025F8F60E}"
+	ProjectSection(SolutionItems) = preProject
+		..\app\src\main\AndroidManifest.xml = ..\app\src\main\AndroidManifest.xml
+	EndProjectSection
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "java", "java", "{67E39EDA-0D6A-620E-7856-5D7DE22B21DD}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "com", "com", "{E931D890-BA6A-BD67-334F-336FC94635B1}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "screamingyellowfish", "screamingyellowfish", "{A4EA71DA-F80C-85A5-AD7E-24231E2157B8}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "media", "media", "{2DCB3F60-E1F2-1273-0F87-1A9BC4165416}"
+	ProjectSection(SolutionItems) = preProject
+		..\app\src\main\java\com\screamingyellowfish\media\MainActivity.kt = ..\app\src\main\java\com\screamingyellowfish\media\MainActivity.kt
+	EndProjectSection
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "ui", "ui", "{0765C0C1-1758-DF2E-812E-97C4FF186A75}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "theme", "theme", "{31F3D7DC-4541-9A42-AC79-442911394F60}"
+	ProjectSection(SolutionItems) = preProject
+		..\app\src\main\java\com\screamingyellowfish\media\ui\theme\Color.kt = ..\app\src\main\java\com\screamingyellowfish\media\ui\theme\Color.kt
+		..\app\src\main\java\com\screamingyellowfish\media\ui\theme\Theme.kt = ..\app\src\main\java\com\screamingyellowfish\media\ui\theme\Theme.kt
+		..\app\src\main\java\com\screamingyellowfish\media\ui\theme\Type.kt = ..\app\src\main\java\com\screamingyellowfish\media\ui\theme\Type.kt
+	EndProjectSection
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "keepRules", "keepRules", "{22091256-0EDD-67DA-6B1A-7D3819345B7B}"
+	ProjectSection(SolutionItems) = preProject
+		..\app\src\main\keepRules\rules.keep = ..\app\src\main\keepRules\rules.keep
+	EndProjectSection
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "res", "res", "{C37B346F-BCF2-BEFE-2197-3281FB0A3380}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "drawable", "drawable", "{668E3EB7-70C2-A688-7C51-522108E3A284}"
+	ProjectSection(SolutionItems) = preProject
+		..\app\src\main\res\drawable\ic_launcher_background.xml = ..\app\src\main\res\drawable\ic_launcher_background.xml
+		..\app\src\main\res\drawable\ic_launcher_foreground.xml = ..\app\src\main\res\drawable\ic_launcher_foreground.xml
+	EndProjectSection
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "mipmap-anydpi-v26", "mipmap-anydpi-v26", "{DB0F932D-BD24-904D-4EFD-8AD870F67C03}"
+	ProjectSection(SolutionItems) = preProject
+		..\app\src\main\res\mipmap-anydpi-v26\ic_launcher.xml = ..\app\src\main\res\mipmap-anydpi-v26\ic_launcher.xml
+		..\app\src\main\res\mipmap-anydpi-v26\ic_launcher_round.xml = ..\app\src\main\res\mipmap-anydpi-v26\ic_launcher_round.xml
+	EndProjectSection
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "mipmap-hdpi", "mipmap-hdpi", "{374584F8-419F-AD89-4281-63F6E1DE0B5B}"
+	ProjectSection(SolutionItems) = preProject
+		..\app\src\main\res\mipmap-hdpi\ic_launcher.webp = ..\app\src\main\res\mipmap-hdpi\ic_launcher.webp
+		..\app\src\main\res\mipmap-hdpi\ic_launcher_round.webp = ..\app\src\main\res\mipmap-hdpi\ic_launcher_round.webp
+	EndProjectSection
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "mipmap-mdpi", "mipmap-mdpi", "{C79560F5-9533-043D-D5F2-338710553B00}"
+	ProjectSection(SolutionItems) = preProject
+		..\app\src\main\res\mipmap-mdpi\ic_launcher.webp = ..\app\src\main\res\mipmap-mdpi\ic_launcher.webp
+		..\app\src\main\res\mipmap-mdpi\ic_launcher_round.webp = ..\app\src\main\res\mipmap-mdpi\ic_launcher_round.webp
+	EndProjectSection
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "mipmap-xhdpi", "mipmap-xhdpi", "{2D87C593-CAAB-9A69-2098-8D61B67C4386}"
+	ProjectSection(SolutionItems) = preProject
+		..\app\src\main\res\mipmap-xhdpi\ic_launcher.webp = ..\app\src\main\res\mipmap-xhdpi\ic_launcher.webp
+		..\app\src\main\res\mipmap-xhdpi\ic_launcher_round.webp = ..\app\src\main\res\mipmap-xhdpi\ic_launcher_round.webp
+	EndProjectSection
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "mipmap-xxhdpi", "mipmap-xxhdpi", "{7D2F0FE0-06B5-2283-16F1-0EB9B739D01F}"
+	ProjectSection(SolutionItems) = preProject
+		..\app\src\main\res\mipmap-xxhdpi\ic_launcher.webp = ..\app\src\main\res\mipmap-xxhdpi\ic_launcher.webp
+		..\app\src\main\res\mipmap-xxhdpi\ic_launcher_round.webp = ..\app\src\main\res\mipmap-xxhdpi\ic_launcher_round.webp
+	EndProjectSection
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "mipmap-xxxhdpi", "mipmap-xxxhdpi", "{CA621CC7-0C36-8A42-6843-D706D4EE6CBF}"
+	ProjectSection(SolutionItems) = preProject
+		..\app\src\main\res\mipmap-xxxhdpi\ic_launcher.webp = ..\app\src\main\res\mipmap-xxxhdpi\ic_launcher.webp
+		..\app\src\main\res\mipmap-xxxhdpi\ic_launcher_round.webp = ..\app\src\main\res\mipmap-xxxhdpi\ic_launcher_round.webp
+	EndProjectSection
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "values", "values", "{E09F3DF3-F391-38B3-92BE-6D4DF31C35DA}"
+	ProjectSection(SolutionItems) = preProject
+		..\app\src\main\res\values\colors.xml = ..\app\src\main\res\values\colors.xml
+		..\app\src\main\res\values\strings.xml = ..\app\src\main\res\values\strings.xml
+		..\app\src\main\res\values\themes.xml = ..\app\src\main\res\values\themes.xml
+	EndProjectSection
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "xml", "xml", "{C465881C-2C73-587E-184C-049B7103D160}"
+	ProjectSection(SolutionItems) = preProject
+		..\app\src\main\res\xml\backup_rules.xml = ..\app\src\main\res\xml\backup_rules.xml
+		..\app\src\main\res\xml\data_extraction_rules.xml = ..\app\src\main\res\xml\data_extraction_rules.xml
+	EndProjectSection
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "test", "test", "{19B92CD1-22FF-4235-B06F-6C77C7DB0300}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "java", "java", "{463FA9E1-5D1C-DAE7-70CC-F1CCCD6EA268}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "com", "com", "{739FAC57-5B75-4E96-8B22-0125629BACE3}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "screamingyellowfish", "screamingyellowfish", "{DDC456A3-E828-B707-ED7B-2B74D4B4F560}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "media", "media", "{76442533-91E0-2A18-1FC4-F73345922C9A}"
+	ProjectSection(SolutionItems) = preProject
+		..\app\src\test\java\com\screamingyellowfish\media\ExampleUnitTest.kt = ..\app\src\test\java\com\screamingyellowfish\media\ExampleUnitTest.kt
+	EndProjectSection
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "desktop", "desktop", "{AC24B674-7D59-F0B8-A11E-D41206B2BE9F}"
+	ProjectSection(SolutionItems) = preProject
+		SyfMedia.DesktopHost\launch-settings.example.json = SyfMedia.DesktopHost\launch-settings.example.json
+	EndProjectSection
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "Documentation", "Documentation", "{A2D2CD55-F26D-75BF-5A4A-B3C9A7AE1D51}"
+	ProjectSection(SolutionItems) = preProject
+		..\README.md = ..\README.md
+	EndProjectSection
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "docs", "docs", "{6AB8927A-C650-77DE-379E-214732BE381F}"
+	ProjectSection(SolutionItems) = preProject
+		..\docs\Android app dev.txt = ..\docs\Android app dev.txt
+		..\docs\Creating Android Auto Apps.txt = ..\docs\Creating Android Auto Apps.txt
+		..\docs\desktop-setup.md = ..\docs\desktop-setup.md
+	EndProjectSection
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "engine-core", "engine-core", "{07F2CF9D-03E5-F453-0369-876D38852344}"
+	ProjectSection(SolutionItems) = preProject
+		..\engine-core\build.gradle.kts = ..\engine-core\build.gradle.kts
+	EndProjectSection
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "src", "src", "{02313B2E-125E-DE5C-5EC1-55607E13DAD0}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "main", "main", "{FE7F1C39-DE38-40D5-BD4C-F678988288A7}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "kotlin", "kotlin", "{F2ABC488-CA9E-AEE3-6F31-47B27B560AC9}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "com", "com", "{2433BA8C-5355-E8DC-75BA-B4D913947783}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "screamingyellowfish", "screamingyellowfish", "{30DC59A0-9213-77F9-62A7-04AFDF94F147}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "media", "media", "{95DDFB31-BF22-F668-5DB3-AF8914114BB5}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "engine", "engine", "{E0BCA01B-FDEA-4060-56E6-6CDDA7CB3328}"
+	ProjectSection(SolutionItems) = preProject
+		..\engine-core\src\main\kotlin\com\screamingyellowfish\media\engine\Engine.kt = ..\engine-core\src\main\kotlin\com\screamingyellowfish\media\engine\Engine.kt
+	EndProjectSection
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "engine-desktop", "engine-desktop", "{8E09CC92-E940-1367-C2E5-25EDF575AB63}"
+	ProjectSection(SolutionItems) = preProject
+		..\engine-desktop\build.gradle.kts = ..\engine-desktop\build.gradle.kts
+	EndProjectSection
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "src", "src", "{5847AB66-A52E-E915-C0EA-7B3D36BF5B86}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "main", "main", "{FFE16A5C-208F-74D8-2C6F-4449BABBB403}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "kotlin", "kotlin", "{06877488-821D-6C8C-19BB-B027316F4F36}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "com", "com", "{CACD7ED8-1A46-F69D-3B12-B2E52253C819}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "screamingyellowfish", "screamingyellowfish", "{EB4398DE-FE4B-F079-50F2-68715EE6CC36}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "media", "media", "{8656A062-15D0-7307-D0C7-500D96A72AA2}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "engine", "engine", "{B6F8D32E-0911-E363-DDFE-DE125035078A}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "desktop", "desktop", "{808B2BE3-5833-C9BE-35D6-0676383DD401}"
+	ProjectSection(SolutionItems) = preProject
+		..\engine-desktop\src\main\kotlin\com\screamingyellowfish\media\engine\desktop\Main.kt = ..\engine-desktop\src\main\kotlin\com\screamingyellowfish\media\engine\desktop\Main.kt
+		..\engine-desktop\src\main\kotlin\com\screamingyellowfish\media\engine\desktop\Protocol.kt = ..\engine-desktop\src\main\kotlin\com\screamingyellowfish\media\engine\desktop\Protocol.kt
+	EndProjectSection
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "Gradle", "Gradle", "{B30C860D-13C5-70E3-009B-B5818BC38DDE}"
+	ProjectSection(SolutionItems) = preProject
+		..\build.gradle.kts = ..\build.gradle.kts
+		..\gradle.properties = ..\gradle.properties
+		..\gradlew = ..\gradlew
+		..\gradlew.bat = ..\gradlew.bat
+		..\settings.gradle.kts = ..\settings.gradle.kts
+	EndProjectSection
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "gradle", "gradle", "{3170A722-9648-6E12-98BC-3A699DFE439A}"
+	ProjectSection(SolutionItems) = preProject
+		..\gradle\gradle-daemon-jvm.properties = ..\gradle\gradle-daemon-jvm.properties
+		..\gradle\libs.versions.toml = ..\gradle\libs.versions.toml
+	EndProjectSection
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "wrapper", "wrapper", "{9392D7C2-5F97-D84B-2532-17671C645924}"
+	ProjectSection(SolutionItems) = preProject
+		..\gradle\wrapper\gradle-wrapper.properties = ..\gradle\wrapper\gradle-wrapper.properties
+	EndProjectSection
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "Repository", "Repository", "{A81A7CAF-2C39-C3CC-2F49-990FB33FAE6E}"
+	ProjectSection(SolutionItems) = preProject
+		..\.gitignore = ..\.gitignore
+	EndProjectSection
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Debug|x64 = Debug|x64
+		Debug|x86 = Debug|x86
+		Release|Any CPU = Release|Any CPU
+		Release|x64 = Release|x64
+		Release|x86 = Release|x86
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{010C5852-BBCB-4526-B295-C3428F2E282A}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{010C5852-BBCB-4526-B295-C3428F2E282A}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{010C5852-BBCB-4526-B295-C3428F2E282A}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{010C5852-BBCB-4526-B295-C3428F2E282A}.Debug|x64.Build.0 = Debug|Any CPU
+		{010C5852-BBCB-4526-B295-C3428F2E282A}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{010C5852-BBCB-4526-B295-C3428F2E282A}.Debug|x86.Build.0 = Debug|Any CPU
+		{010C5852-BBCB-4526-B295-C3428F2E282A}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{010C5852-BBCB-4526-B295-C3428F2E282A}.Release|Any CPU.Build.0 = Release|Any CPU
+		{010C5852-BBCB-4526-B295-C3428F2E282A}.Release|x64.ActiveCfg = Release|Any CPU
+		{010C5852-BBCB-4526-B295-C3428F2E282A}.Release|x64.Build.0 = Release|Any CPU
+		{010C5852-BBCB-4526-B295-C3428F2E282A}.Release|x86.ActiveCfg = Release|Any CPU
+		{010C5852-BBCB-4526-B295-C3428F2E282A}.Release|x86.Build.0 = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(NestedProjects) = preSolution
+		{010C5852-BBCB-4526-B295-C3428F2E282A} = {AC24B674-7D59-F0B8-A11E-D41206B2BE9F}
+		{36E916A5-A97C-CD83-F72B-728FFC406496} = {9A498F79-2A22-A927-C89E-BA143030E6E3}
+		{5F86C35A-746D-0AFA-49E6-9969CB4F308F} = {36E916A5-A97C-CD83-F72B-728FFC406496}
+		{B38D9CC9-223B-3F6A-CD6C-CA56420BD10E} = {5F86C35A-746D-0AFA-49E6-9969CB4F308F}
+		{B68523C5-5EDD-592A-CD90-B79DD8799F73} = {B38D9CC9-223B-3F6A-CD6C-CA56420BD10E}
+		{D9BA4F5E-04AF-87A2-0963-81F146129C65} = {B68523C5-5EDD-592A-CD90-B79DD8799F73}
+		{CA48B88B-C3D1-16F9-32BC-F685415CC8E4} = {D9BA4F5E-04AF-87A2-0963-81F146129C65}
+		{FFE823B4-74F6-A42D-3650-46F025F8F60E} = {36E916A5-A97C-CD83-F72B-728FFC406496}
+		{67E39EDA-0D6A-620E-7856-5D7DE22B21DD} = {FFE823B4-74F6-A42D-3650-46F025F8F60E}
+		{E931D890-BA6A-BD67-334F-336FC94635B1} = {67E39EDA-0D6A-620E-7856-5D7DE22B21DD}
+		{A4EA71DA-F80C-85A5-AD7E-24231E2157B8} = {E931D890-BA6A-BD67-334F-336FC94635B1}
+		{2DCB3F60-E1F2-1273-0F87-1A9BC4165416} = {A4EA71DA-F80C-85A5-AD7E-24231E2157B8}
+		{0765C0C1-1758-DF2E-812E-97C4FF186A75} = {2DCB3F60-E1F2-1273-0F87-1A9BC4165416}
+		{31F3D7DC-4541-9A42-AC79-442911394F60} = {0765C0C1-1758-DF2E-812E-97C4FF186A75}
+		{22091256-0EDD-67DA-6B1A-7D3819345B7B} = {FFE823B4-74F6-A42D-3650-46F025F8F60E}
+		{C37B346F-BCF2-BEFE-2197-3281FB0A3380} = {FFE823B4-74F6-A42D-3650-46F025F8F60E}
+		{668E3EB7-70C2-A688-7C51-522108E3A284} = {C37B346F-BCF2-BEFE-2197-3281FB0A3380}
+		{DB0F932D-BD24-904D-4EFD-8AD870F67C03} = {C37B346F-BCF2-BEFE-2197-3281FB0A3380}
+		{374584F8-419F-AD89-4281-63F6E1DE0B5B} = {C37B346F-BCF2-BEFE-2197-3281FB0A3380}
+		{C79560F5-9533-043D-D5F2-338710553B00} = {C37B346F-BCF2-BEFE-2197-3281FB0A3380}
+		{2D87C593-CAAB-9A69-2098-8D61B67C4386} = {C37B346F-BCF2-BEFE-2197-3281FB0A3380}
+		{7D2F0FE0-06B5-2283-16F1-0EB9B739D01F} = {C37B346F-BCF2-BEFE-2197-3281FB0A3380}
+		{CA621CC7-0C36-8A42-6843-D706D4EE6CBF} = {C37B346F-BCF2-BEFE-2197-3281FB0A3380}
+		{E09F3DF3-F391-38B3-92BE-6D4DF31C35DA} = {C37B346F-BCF2-BEFE-2197-3281FB0A3380}
+		{C465881C-2C73-587E-184C-049B7103D160} = {C37B346F-BCF2-BEFE-2197-3281FB0A3380}
+		{19B92CD1-22FF-4235-B06F-6C77C7DB0300} = {36E916A5-A97C-CD83-F72B-728FFC406496}
+		{463FA9E1-5D1C-DAE7-70CC-F1CCCD6EA268} = {19B92CD1-22FF-4235-B06F-6C77C7DB0300}
+		{739FAC57-5B75-4E96-8B22-0125629BACE3} = {463FA9E1-5D1C-DAE7-70CC-F1CCCD6EA268}
+		{DDC456A3-E828-B707-ED7B-2B74D4B4F560} = {739FAC57-5B75-4E96-8B22-0125629BACE3}
+		{76442533-91E0-2A18-1FC4-F73345922C9A} = {DDC456A3-E828-B707-ED7B-2B74D4B4F560}
+		{6AB8927A-C650-77DE-379E-214732BE381F} = {A2D2CD55-F26D-75BF-5A4A-B3C9A7AE1D51}
+		{02313B2E-125E-DE5C-5EC1-55607E13DAD0} = {07F2CF9D-03E5-F453-0369-876D38852344}
+		{FE7F1C39-DE38-40D5-BD4C-F678988288A7} = {02313B2E-125E-DE5C-5EC1-55607E13DAD0}
+		{F2ABC488-CA9E-AEE3-6F31-47B27B560AC9} = {FE7F1C39-DE38-40D5-BD4C-F678988288A7}
+		{2433BA8C-5355-E8DC-75BA-B4D913947783} = {F2ABC488-CA9E-AEE3-6F31-47B27B560AC9}
+		{30DC59A0-9213-77F9-62A7-04AFDF94F147} = {2433BA8C-5355-E8DC-75BA-B4D913947783}
+		{95DDFB31-BF22-F668-5DB3-AF8914114BB5} = {30DC59A0-9213-77F9-62A7-04AFDF94F147}
+		{E0BCA01B-FDEA-4060-56E6-6CDDA7CB3328} = {95DDFB31-BF22-F668-5DB3-AF8914114BB5}
+		{5847AB66-A52E-E915-C0EA-7B3D36BF5B86} = {8E09CC92-E940-1367-C2E5-25EDF575AB63}
+		{FFE16A5C-208F-74D8-2C6F-4449BABBB403} = {5847AB66-A52E-E915-C0EA-7B3D36BF5B86}
+		{06877488-821D-6C8C-19BB-B027316F4F36} = {FFE16A5C-208F-74D8-2C6F-4449BABBB403}
+		{CACD7ED8-1A46-F69D-3B12-B2E52253C819} = {06877488-821D-6C8C-19BB-B027316F4F36}
+		{EB4398DE-FE4B-F079-50F2-68715EE6CC36} = {CACD7ED8-1A46-F69D-3B12-B2E52253C819}
+		{8656A062-15D0-7307-D0C7-500D96A72AA2} = {EB4398DE-FE4B-F079-50F2-68715EE6CC36}
+		{B6F8D32E-0911-E363-DDFE-DE125035078A} = {8656A062-15D0-7307-D0C7-500D96A72AA2}
+		{808B2BE3-5833-C9BE-35D6-0676383DD401} = {B6F8D32E-0911-E363-DDFE-DE125035078A}
+		{3170A722-9648-6E12-98BC-3A699DFE439A} = {B30C860D-13C5-70E3-009B-B5818BC38DDE}
+		{9392D7C2-5F97-D84B-2532-17671C645924} = {3170A722-9648-6E12-98BC-3A699DFE439A}
+	EndGlobalSection
+EndGlobal

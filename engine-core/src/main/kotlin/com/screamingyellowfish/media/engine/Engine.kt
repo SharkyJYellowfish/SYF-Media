@@ -1,0 +1,150 @@
+package com.screamingyellowfish.media.engine
+
+/**
+ * Shared engine behavior. No Android, UI, or process-transport dependencies.
+ * Source and Web Radio are tile boards. Web Radio Back pops to Source. Countries
+ * still opens the unconnected-directory notice.
+ */
+class Engine {
+    private val history = ArrayDeque<AppScreen>()
+    private var screen: AppScreen = sourceScreen()
+
+    fun execute(command: String): CommandResult {
+        return when (command) {
+            "ping" -> CommandResult(success = true, message = "pong")
+            else -> CommandResult(success = false, message = "Unknown command: $command")
+        }
+    }
+
+    fun currentScreen(): AppScreen = screen
+
+    fun select(itemId: String): ScreenResult {
+        val items = itemsOn(screen)
+            ?: return stay("No menu selection is available.")
+        val item = items.firstOrNull { it.id == itemId }
+            ?: return stay("Unknown menu item: $itemId")
+        if (item.placeholder) {
+            return stay("No menu selection is available.")
+        }
+        if (!item.enabled) {
+            return stay("Menu item is disabled: ${item.label}")
+        }
+
+        val destination = destinationFor(item.id)
+            ?: return ScreenResult(success = true, message = "", screen = screen)
+        history.addLast(screen)
+        screen = destination
+        return ScreenResult(success = true, message = "", screen = screen)
+    }
+
+    fun back(): ScreenResult {
+        val previous = history.removeLastOrNull()
+            ?: return ScreenResult(success = true, message = "", screen = screen)
+        screen = previous
+        return ScreenResult(success = true, message = "", screen = screen)
+    }
+
+    private fun stay(message: String): ScreenResult {
+        return ScreenResult(success = false, message = message, screen = screen)
+    }
+
+    private fun itemsOn(screen: AppScreen): List<MenuItem>? {
+        return when (screen) {
+            is AppScreen.Tiles -> screen.items
+            is AppScreen.Menu -> screen.items
+            is AppScreen.Notice -> null
+        }
+    }
+
+    private fun destinationFor(itemId: String): AppScreen? {
+        return when (itemId) {
+            WEB_RADIO -> webRadioMenu()
+            COUNTRIES -> AppScreen.Notice(
+                title = "Countries",
+                message = "Country directory is not connected yet.",
+                allowsBack = true,
+            )
+            else -> null
+        }
+    }
+
+    private fun sourceScreen(): AppScreen.Tiles {
+        return AppScreen.Tiles(
+            eyebrow = "Radio",
+            title = "Source",
+            showsSettings = true,
+            columns = 4,
+            items = listOf(
+                tile(SEARCH, "Search", "search", enabled = true, highlighted = true),
+                tile(LAST_STATIONS, "Last stations", "history", enabled = true, highlighted = true),
+                tile(FAVORITES, "Favorites", "star", enabled = true, highlighted = true),
+                tile(AMAZON, "Amazon", "music", enabled = false, highlighted = false),
+                tile(IHEART, "iHeart", "heart-radio", enabled = false, highlighted = false),
+                tile(SIRIUS_XM, "SiriusXM", "satellite", enabled = false, highlighted = false),
+                tile(WEB_RADIO, "Web Radio", "globe-radio", enabled = true, highlighted = true),
+                MenuItem(id = SOURCE_EMPTY, label = "", enabled = false, placeholder = true),
+            ),
+        )
+    }
+
+    // 4×2 browse board matching the supplied Online radio reference. Countries is the only live tile.
+    private fun webRadioMenu(): AppScreen.Tiles {
+        return AppScreen.Tiles(
+            eyebrow = "",
+            title = "Web Radio",
+            showsSettings = true,
+            allowsBack = true,
+            columns = 4,
+            items = listOf(
+                tile(LAST_SELECTED, "Last selected", "history-music", enabled = false, highlighted = false),
+                tile(TOP_STATIONS, "Top stations", "antenna", enabled = false, highlighted = false),
+                tile(COUNTRIES, "Countries", "globe", enabled = true, highlighted = true),
+                tile(GENRES, "Genres", "guitar", enabled = false, highlighted = false),
+                tile(LANGUAGES, "Languages", "flag", enabled = false, highlighted = false),
+                tile(PODCASTS, "Podcasts", "podcast", enabled = false, highlighted = false),
+                tile(EDITORS_PICKS, "Editor's picks", "thumbs-up", enabled = false, highlighted = false),
+                tile(TOPICS, "Topics", "topics", enabled = false, highlighted = false),
+            ),
+        )
+    }
+
+    private fun tile(
+        id: String,
+        label: String,
+        icon: String,
+        enabled: Boolean,
+        highlighted: Boolean,
+    ): MenuItem {
+        return MenuItem(
+            id = id,
+            label = label,
+            enabled = enabled,
+            highlighted = highlighted,
+            icon = icon,
+        )
+    }
+
+    private companion object {
+        const val SEARCH = "search"
+        const val LAST_STATIONS = "last-stations"
+        const val FAVORITES = "favorites"
+        const val AMAZON = "amazon"
+        const val IHEART = "iheart"
+        const val SIRIUS_XM = "siriusxm"
+        const val WEB_RADIO = "web-radio"
+        const val SOURCE_EMPTY = "source-empty"
+        const val LAST_SELECTED = "last-selected"
+        const val TOP_STATIONS = "top-stations"
+        const val COUNTRIES = "countries"
+        const val GENRES = "genres"
+        const val LANGUAGES = "languages"
+        const val PODCASTS = "podcasts"
+        const val EDITORS_PICKS = "editors-picks"
+        const val TOPICS = "topics"
+    }
+}
+
+data class CommandResult(
+    val success: Boolean,
+    val message: String,
+)

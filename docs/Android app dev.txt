@@ -1,0 +1,21 @@
+**Gradle is the build system for this project**, filling roughly the role of **MSBuild plus NuGet dependency restoration** in your .NET work. Android Studio calls Gradle to compile, test, and package the application.
+
+|---------------------------|--------------------------------------------------------------------------------------------|
+| Android project file      | Purpose                                                                                    |
+|---------------------------|--------------------------------------------------------------------------------------------|
+| `settings.gradle.kts`     | Declares the project’s modules and dependency repositories                                 |
+|                           |                                                                                            |
+| Root `build.gradle.kts`   | Declares shared build plugins and their versions                                           |
+|                           |                                                                                            |
+| `app/build.gradle.kts`    | Configures the application: SDK targets, package identity, dependencies, and build options |
+|                           |                                                                                            |
+| `gradlew` / `gradlew.bat` | Runs the project’s specified Gradle version                                                |
+|                           |                                                                                            |
+| `local.properties`        | Holds machine-specific settings, including the SDK path; stays out of Git                  |
+|---------------------------|--------------------------------------------------------------------------------------------|
+
+The **`.kts`** extension means these build scripts use Kotlin syntax.
+
+The **“Gradle project sync in progress”** message means Android Studio is reading those build definitions, resolving dependencies, and importing the project structure. The first sync can involve substantial downloads.
+
+When we add **Media3/ExoPlayer**, we’ll declare those dependencies in the build configuration. Gradle will retrieve them and include them in the build, much as NuGet packages become part of a .NET project.
