@@ -3,10 +3,11 @@ package com.screamingyellowfish.media.engine
 /**
  * Shared engine behavior. No Android, UI, or process-transport dependencies.
  * Source and Web Radio are tile boards. Countries loads the packaged directory.
- * A country opens an honest empty station list until lookup is connected.
+ * A country opens a station list filled by [stationCatalog].
  */
 class Engine(
     private val countryDirectory: CountryDirectory = ClasspathCountryDirectory(),
+    val stationCatalog: StationCatalog = StationCatalog(),
 ) {
     private val history = ArrayDeque<AppScreen>()
     private var screen: AppScreen = sourceScreen()
@@ -54,7 +55,10 @@ class Engine(
         return when (screen) {
             is AppScreen.Tiles -> screen.items
             is AppScreen.Menu -> screen.items
-            is AppScreen.Notice -> null
+            is AppScreen.StationList -> stationCatalog.snapshot(screen.countryCode).stations.map { station ->
+                MenuItem(id = STATION_PREFIX + station.uuid, label = station.name, enabled = true)
+            }
+            is AppScreen.Notice, is AppScreen.StationDetail -> null
         }
     }
 
@@ -62,7 +66,8 @@ class Engine(
         return when {
             itemId == WEB_RADIO -> webRadioMenu()
             itemId == COUNTRIES -> countryDirectoryScreen()
-            itemId.startsWith(COUNTRY_PREFIX) -> stationDirectoryScreen(itemId)
+            itemId.startsWith(COUNTRY_PREFIX) -> stationListScreen(itemId)
+            itemId.startsWith(STATION_PREFIX) -> stationDetailScreen(itemId)
             else -> null
         }
     }
@@ -130,13 +135,22 @@ class Engine(
         )
     }
 
-    private fun stationDirectoryScreen(itemId: String): AppScreen {
+    private fun stationListScreen(itemId: String): AppScreen {
         val code = itemId.removePrefix(COUNTRY_PREFIX)
         val name = countryDirectory.load().countries.firstOrNull { it.code == code }?.name ?: code
-        return AppScreen.Notice(
-            title = name,
-            message = StationDirectoryMessage,
-            allowsBack = true,
+        return AppScreen.StationList(countryCode = code, countryName = name)
+    }
+
+    private fun stationDetailScreen(itemId: String): AppScreen? {
+        val current = screen as? AppScreen.StationList ?: return null
+        val uuid = itemId.removePrefix(STATION_PREFIX)
+        if (uuid.isEmpty()) {
+            return null
+        }
+        return AppScreen.StationDetail(
+            countryCode = current.countryCode,
+            countryName = current.countryName,
+            stationUuid = uuid,
         )
     }
 
@@ -174,7 +188,7 @@ class Engine(
         const val EDITORS_PICKS = "editors-picks"
         const val TOPICS = "topics"
         const val COUNTRY_PREFIX = "country-"
-        const val StationDirectoryMessage = "Station directory is not connected yet."
+        const val STATION_PREFIX = "station-"
     }
 }
 

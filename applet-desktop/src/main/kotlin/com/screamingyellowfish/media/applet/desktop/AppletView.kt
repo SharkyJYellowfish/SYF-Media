@@ -10,7 +10,7 @@ import javax.swing.JComponent
  * lives in NativeWindows. The presenter keeps navigation across hide/show.
  */
 class AppletView(engine: Engine = DesktopRuntime.engine) {
-    private val presenter = WebRadioPresenter(engine)
+    private val presenter = WebRadioPresenter(engine, DesktopRuntime.stationLoader)
     val component: JComponent = ComposePanel().apply {
         setContent {
             WebRadioApp(presenter)

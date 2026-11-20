@@ -11,6 +11,10 @@ import javax.swing.WindowConstants
  * Long-lived Compose surface. Direct3D into a foreign WS_CHILD does not paint;
  * skiko SOFTWARE is set before AWT starts. The same AppletView is reused so
  * browse navigation survives hide/show. Parenting happens on embed, not at process start.
+ *
+ * The peer is realized with addNotify so SetParent can run before a top-level
+ * show. setVisible(true) on an unrealized JFrame with ComposePanel waits for
+ * first layout on the EDT and was the work between content assignment and parenting.
  */
 internal object EmbeddedHost {
     private var view: AppletView? = null
@@ -34,42 +38,60 @@ internal object EmbeddedHost {
 
         if (frame == null) {
             DesktopTrace.event("before ComposePanel creation")
-            val created = AppletView()
+            val created = DesktopTrace.span("AppletView construction") {
+                AppletView()
+            }
             view = created
             val panel = created.component
             DesktopTrace.event("after ComposePanel creation and content assignment")
             panel.preferredSize = Dimension(parentSize.width, parentSize.height)
             panel.size = Dimension(parentSize.width, parentSize.height)
 
-            val window = JFrame()
-            window.isUndecorated = true
-            window.isResizable = false
-            window.defaultCloseOperation = WindowConstants.DO_NOTHING_ON_CLOSE
-            window.focusableWindowState = true
-            window.isFocusable = true
-            window.layout = BorderLayout()
-            window.contentPane.add(panel, BorderLayout.CENTER)
-            window.size = Dimension(parentSize.width, parentSize.height)
-            window.isVisible = true
-            window.validate()
+            val window = DesktopTrace.span("JFrame construction") {
+                JFrame().apply {
+                    isUndecorated = true
+                    isResizable = false
+                    defaultCloseOperation = WindowConstants.DO_NOTHING_ON_CLOSE
+                    focusableWindowState = true
+                    isFocusable = true
+                    layout = BorderLayout()
+                }
+            }
+            DesktopTrace.span("JFrame add ComposePanel") {
+                window.contentPane.add(panel, BorderLayout.CENTER)
+                window.size = Dimension(parentSize.width, parentSize.height)
+            }
+            DesktopTrace.span("JFrame addNotify") {
+                window.addNotify()
+            }
             frame = window
-            childHwnd = NativeWindows.hwndOf(window)
+            childHwnd = DesktopTrace.span("hwndOf") {
+                NativeWindows.hwndOf(window)
+            }
         }
 
         val window = frame ?: throw IllegalStateException("Compose frame was not created.")
         val panel = view?.component ?: throw IllegalStateException("Compose panel was not created.")
-        DesktopTrace.event(NativeWindows.describe("before-parent", childHwnd))
+        DesktopTrace.span("describe before-parent") {
+            DesktopTrace.event(NativeWindows.describe("before-parent", childHwnd))
+        }
         DesktopTrace.event("before parenting", "child=$childHwnd parent=$parent")
-        NativeWindows.attachAsChild(childHwnd, parent)
-        NativeWindows.fitToParent(childHwnd, parent)
+        DesktopTrace.span("attachAsChild") {
+            NativeWindows.attachAsChild(childHwnd, parent)
+        }
+        DesktopTrace.span("fitToParent") {
+            NativeWindows.fitToParent(childHwnd, parent)
+        }
         val fitted = NativeWindows.clientSize(parent)
-        window.size = Dimension(fitted.width, fitted.height)
-        panel.size = Dimension(fitted.width, fitted.height)
-        window.isVisible = true
-        window.validate()
-        panel.revalidate()
-        panel.repaint()
-        NativeWindows.setVisible(childHwnd, true)
+        DesktopTrace.span("AWT size after parent") {
+            window.size = Dimension(fitted.width, fitted.height)
+            panel.size = Dimension(fitted.width, fitted.height)
+            window.isVisible = true
+            window.validate()
+            panel.revalidate()
+            panel.repaint()
+            NativeWindows.setVisible(childHwnd, true)
+        }
         parentHwnd = parent
         DesktopTrace.event("after parenting", NativeWindows.describe("after-parent", childHwnd))
         DesktopTrace.event(

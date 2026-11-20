@@ -33,4 +33,5 @@ dependencies {
     implementation(compose.desktop.currentOs)
     implementation(libs.jna)
     implementation(libs.jna.platform)
+    testImplementation(libs.junit)
 }

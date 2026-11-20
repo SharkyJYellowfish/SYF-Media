@@ -33,6 +33,17 @@ internal object DesktopTrace {
         return (System.nanoTime() - startNs) / 1_000_000L
     }
 
+    inline fun <T> span(name: String, extra: String = "", block: () -> T): T {
+        val t0 = System.nanoTime()
+        event("$name start", extra)
+        try {
+            return block()
+        } finally {
+            val spanMs = (System.nanoTime() - t0) / 1_000_000L
+            event("$name end", "spanMs=$spanMs${if (extra.isEmpty()) "" else " $extra"}")
+        }
+    }
+
     fun event(name: String, extra: String = "") {
         val detail = if (extra.isEmpty()) "" else " $extra"
         val line = format(name + detail)

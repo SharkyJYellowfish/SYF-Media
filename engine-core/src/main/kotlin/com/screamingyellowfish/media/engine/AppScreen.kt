@@ -2,8 +2,8 @@ package com.screamingyellowfish.media.engine
 
 /**
  * Engine screens. Tiles is the 4×2 board for Source and Online radio.
- * Menu is the two-column country directory. Notice is directory errors and
- * the station-list empty state.
+ * Menu is the two-column country directory. StationList and StationDetail
+ * are Web Radio browse screens. Notice remains for country-directory errors.
  */
 data class MenuItem(
     val id: String,
@@ -34,6 +34,19 @@ sealed class AppScreen {
         val title: String,
         val message: String,
         val allowsBack: Boolean,
+    ) : AppScreen()
+
+    data class StationList(
+        val countryCode: String,
+        val countryName: String,
+        val allowsBack: Boolean = true,
+    ) : AppScreen()
+
+    data class StationDetail(
+        val countryCode: String,
+        val countryName: String,
+        val stationUuid: String,
+        val allowsBack: Boolean = true,
     ) : AppScreen()
 }
 

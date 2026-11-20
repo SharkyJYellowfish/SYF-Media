@@ -1,30 +1,49 @@
 package com.screamingyellowfish.media.applet.desktop
 
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.screamingyellowfish.media.applet.desktop.radio.StationLoader
 import com.screamingyellowfish.media.engine.AppScreen
 import com.screamingyellowfish.media.engine.Engine
+import com.screamingyellowfish.media.engine.StationCatalog
 
 /**
  * Compose-facing navigation over the shared engine instance.
- * Engine owns directory behavior; this class only publishes the current screen.
+ * Directory fetches go through [StationLoader]; this class publishes screens.
  */
-internal class WebRadioPresenter(private val engine: Engine) {
+internal class WebRadioPresenter(
+    private val engine: Engine,
+    private val loader: StationLoader,
+) {
     var screen: AppScreen by mutableStateOf(engine.currentScreen())
         private set
 
+    var stationSnapshot: StationCatalog.Snapshot by mutableStateOf(engine.stationCatalog.snapshot(""))
+        private set
+
     val countryGridState = LazyGridState()
+    private val stationListStates = mutableMapOf<String, LazyListState>()
 
     init {
+        engine.stationCatalog.addListener {
+            refreshStations()
+        }
         ensureBrowseRoot()
+    }
+
+    fun stationListState(countryCode: String): LazyListState {
+        return stationListStates.getOrPut(countryCode) { LazyListState() }
     }
 
     fun select(itemId: String) {
         val result = engine.select(itemId)
         DesktopTrace.event("navigation select", "id=$itemId success=${result.success} ${result.message}")
         screen = result.screen
+        maybeLoadStations()
+        refreshStations()
     }
 
     fun back() {
@@ -32,6 +51,17 @@ internal class WebRadioPresenter(private val engine: Engine) {
         DesktopTrace.event("navigation back", "success=${result.success}")
         screen = result.screen
         ensureBrowseRoot()
+        refreshStations()
+    }
+
+    fun retryStations() {
+        val list = screen as? AppScreen.StationList ?: return
+        loader.request(list.countryCode, retry = true)
+    }
+
+    fun loadMoreStations() {
+        val list = screen as? AppScreen.StationList ?: return
+        loader.request(list.countryCode, loadMore = true)
     }
 
     fun ensureBrowseRoot() {
@@ -43,5 +73,22 @@ internal class WebRadioPresenter(private val engine: Engine) {
             return
         }
         screen = current
+        maybeLoadStations()
+    }
+
+    private fun maybeLoadStations() {
+        val list = screen as? AppScreen.StationList ?: return
+        loader.request(list.countryCode)
+    }
+
+    private fun refreshStations() {
+        val list = when (val current = screen) {
+            is AppScreen.StationList -> current.countryCode
+            is AppScreen.StationDetail -> current.countryCode
+            else -> ""
+        }
+        if (list.isNotEmpty()) {
+            stationSnapshot = engine.stationCatalog.snapshot(list)
+        }
     }
 }

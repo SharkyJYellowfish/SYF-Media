@@ -1,5 +1,7 @@
 package com.screamingyellowfish.media.applet.desktop
 
+import com.screamingyellowfish.media.applet.desktop.radio.RadioBrowserDirectory
+import com.screamingyellowfish.media.applet.desktop.radio.StationLoader
 import com.screamingyellowfish.media.engine.Engine
 import com.screamingyellowfish.media.engine.desktop.ProtocolResponse
 import com.screamingyellowfish.media.engine.desktop.decodeProtocolRequest
@@ -19,6 +21,14 @@ import kotlin.system.exitProcess
  */
 internal object DesktopRuntime {
     val engine = Engine()
+    val stationLoader by lazy {
+        StationLoader(
+            catalog = engine.stationCatalog,
+            directory = RadioBrowserDirectory(trace = { name, extra -> DesktopTrace.event(name, extra) }),
+            trace = { name, extra -> DesktopTrace.event(name, extra) },
+            onUi = { runnable -> SwingUtilities.invokeLater(runnable) },
+        )
+    }
 
     fun run() {
         System.setOut(PrintStream(System.out, true, StandardCharsets.UTF_8))

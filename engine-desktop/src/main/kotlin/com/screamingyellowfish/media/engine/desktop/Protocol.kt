@@ -73,6 +73,16 @@ fun AppScreen.toProtocolScreen(): ProtocolScreen {
             message = message,
             allowsBack = allowsBack,
         )
+        is AppScreen.StationList -> ProtocolScreen(
+            kind = "stations",
+            title = countryName,
+            allowsBack = allowsBack,
+        )
+        is AppScreen.StationDetail -> ProtocolScreen(
+            kind = "station",
+            title = stationUuid,
+            allowsBack = allowsBack,
+        )
     }
 }
 
