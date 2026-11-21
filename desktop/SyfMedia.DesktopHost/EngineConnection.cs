@@ -46,6 +46,9 @@ internal sealed class EngineConnection
 
     public event Action<IntPtr>? ChildReady;
 
+    /// <summary>Raised on the UI thread when Online radio Back asks to return to Source.</summary>
+    public event Action? HideRequested;
+
     public string Status { get; private set; } = "Stopped";
 
     public bool IsRunning { get; private set; }
@@ -243,6 +246,7 @@ internal sealed class EngineConnection
             session = EngineSession.Create(settings, attemptId);
             session.ProtocolLine += line => Publish(ResponseLogged, line);
             session.ChildReady += OnChildReady;
+            session.HideRequested += OnHideRequested;
             session.ExitedUnexpectedly += OnExitedUnexpectedly;
             _session = session;
             await session.StartAsync(_cancellation.Token);
@@ -317,6 +321,17 @@ internal sealed class EngineConnection
         HostTrace.Event("host", $"surface failed command={command} {detail}");
         SetStatus("Applet embed failed");
         return false;
+    }
+
+    private void OnHideRequested()
+    {
+        if (SynchronizationContext.Current == _ui)
+        {
+            HideRequested?.Invoke();
+            return;
+        }
+
+        _ui.Post(_ => HideRequested?.Invoke(), null);
     }
 
     private void OnChildReady(IntPtr child)

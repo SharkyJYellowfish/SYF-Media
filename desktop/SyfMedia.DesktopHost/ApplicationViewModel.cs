@@ -2,6 +2,11 @@ using System.Collections.ObjectModel;
 
 namespace SyfMedia.DesktopHost;
 
+/// <summary>
+/// Presentation state and commands for the Application property-sheet page.
+/// Connects the WPF Source screen and its user actions to the shared Kotlin connection,
+/// including showing or hiding the applet.
+/// </summary>
 public sealed class MenuItemViewModel : ObservableObject
 {
     private bool _isInteractive;
@@ -87,6 +92,7 @@ public sealed class ApplicationViewModel : ObservableObject
         HostBackCommand = new RelayCommand(() => HideAppletAsync("host Back"), () => IsApplet);
         SettingsCommand = new RelayCommand(() => Task.CompletedTask);
         connection.Changed += OnConnectionChanged;
+        connection.HideRequested += () => _ = HideAppletAsync("online radio Back");
     }
 
     public ObservableCollection<MenuItemViewModel> Items { get; } = [];
@@ -288,6 +294,31 @@ public sealed class ApplicationViewModel : ObservableObject
     private static bool IsHostOwnedSource(ProtocolScreen screen)
     {
         return screen.kind == "tiles" && screen.title == "Source";
+    }
+
+    /// <summary>Fixture tiles for the opening-header render. Does not start the engine.</summary>
+    internal void ShowOpeningFixtures()
+    {
+        IsTiles = true;
+        IsApplet = false;
+        Items.Clear();
+        AddFixture("search", "Search", "search", enabled: true, highlighted: true);
+        AddFixture("last-stations", "Last stations", "history", enabled: true, highlighted: true);
+        AddFixture("favorites", "Favorites", "star", enabled: true, highlighted: true);
+        AddFixture("amazon", "Amazon", "music", enabled: false, highlighted: false);
+        AddFixture("iheart", "iHeart", "heart-radio", enabled: false, highlighted: false);
+        AddFixture("sirius-xm", "SiriusXM", "satellite", enabled: false, highlighted: false);
+        AddFixture("web-radio", "Web Radio", "globe-radio", enabled: true, highlighted: true);
+        AddFixture("source-empty", "", "", enabled: false, highlighted: false, placeholder: true);
+        foreach (var item in Items)
+        {
+            item.RefreshInteraction(true);
+        }
+    }
+
+    private void AddFixture(string id, string label, string icon, bool enabled, bool highlighted, bool placeholder = false)
+    {
+        Items.Add(new MenuItemViewModel(this, id, label, enabled, highlighted, icon, placeholder));
     }
 
     private void Show(ProtocolScreen screen)

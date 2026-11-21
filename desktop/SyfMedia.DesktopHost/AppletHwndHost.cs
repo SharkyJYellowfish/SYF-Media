@@ -47,9 +47,10 @@ public sealed class AppletHwndHost : HwndHost
             IntPtr.Zero,
             NativeMethods.GetModuleHandle(null),
             IntPtr.Zero);
+
         if (_container == IntPtr.Zero)
         {
-            var error = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
+            var error = Marshal.GetLastWin32Error();
             HostTrace.Win32("host", "CreateWindowEx", false, error, "SyfAppletHost");
             throw new InvalidOperationException("The applet host HWND was not created. lastError=" + error);
         }
@@ -90,11 +91,11 @@ public sealed class AppletHwndHost : HwndHost
     protected override void OnPropertyChanged(DependencyPropertyChangedEventArgs e)
     {
         base.OnPropertyChanged(e);
-        if (e.Property == IsVisibleProperty)
-        {
-            ApplyVisibility();
-            RaiseReadyIfSized();
-        }
+        if (e.Property != IsVisibleProperty)
+	        return;
+        
+        ApplyVisibility();
+        RaiseReadyIfSized();
     }
 
     protected override void OnRenderSizeChanged(SizeChangedInfo sizeInfo)

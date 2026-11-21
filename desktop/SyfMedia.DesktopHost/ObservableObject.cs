@@ -3,6 +3,10 @@ using System.Runtime.CompilerServices;
 
 namespace SyfMedia.DesktopHost;
 
+/// <summary>
+/// The common base for ViewModels that notify WPF when a property changes.
+/// Typically, implements INotifyPropertyChanged so bindings update without manually refreshing controls.
+/// </summary>
 public abstract class ObservableObject : INotifyPropertyChanged
 {
     public event PropertyChangedEventHandler? PropertyChanged;

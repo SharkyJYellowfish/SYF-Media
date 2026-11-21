@@ -46,6 +46,9 @@ internal sealed class EngineSession : IDisposable
 
     public event Action<IntPtr>? ChildReady;
 
+    /// <summary>Online radio Back asks the host to hide the surface and show Source.</summary>
+    public event Action? HideRequested;
+
     public event Action<int>? ExitedUnexpectedly;
 
     public IntPtr ChildHandle { get; private set; }
@@ -103,6 +106,18 @@ internal sealed class EngineSession : IDisposable
             StandardErrorEncoding = Utf8,
             WorkingDirectory = libDirectory,
         };
+        // SYF_DIAG_JVM is diagnostic-only. A normal Visual Studio launch leaves it unset.
+        // Arguments are JVM options and must precede -cp. They are not applied to owner runs.
+        var diagnosticJvm = Environment.GetEnvironmentVariable("SYF_DIAG_JVM");
+        if (!string.IsNullOrWhiteSpace(diagnosticJvm))
+        {
+            HostTrace.Event("host", "diagnostic jvm args " + diagnosticJvm);
+            foreach (var arg in diagnosticJvm.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                startInfo.ArgumentList.Add(arg);
+            }
+        }
+
         startInfo.ArgumentList.Add("-Dfile.encoding=UTF-8");
         startInfo.ArgumentList.Add("-Dstdout.encoding=UTF-8");
         startInfo.ArgumentList.Add("-Dstderr.encoding=UTF-8");
@@ -321,6 +336,13 @@ internal sealed class EngineSession : IDisposable
             {
                 FailPending(new IOException("Kotlin session closed stdout."));
                 return;
+            }
+
+            if (line == "applet-desktop: request-hide")
+            {
+                HostTrace.Event("host", "online radio Back requested hide-surface");
+                HideRequested?.Invoke();
+                continue;
             }
 
             var match = ReadyLine.Match(line);

@@ -83,9 +83,10 @@ internal fun WebRadioApp(presenter: WebRadioPresenter) {
 private fun OnlineRadioBoard(screen: AppScreen.Tiles, presenter: WebRadioPresenter) {
     AppletHeader(
         title = "Online radio",
-        showBack = false,
-        showSettings = screen.showsSettings,
-        onBack = {},
+        showBack = true,
+        showSettings = true,
+        onBack = { presenter.returnToSource() },
+        kind = HeaderKind.OnlineMenu,
     )
     screen.items.forEachIndexed { index, item ->
         if (item.placeholder) {
@@ -108,6 +109,7 @@ private fun CountryDirectory(screen: AppScreen.Menu, presenter: WebRadioPresente
         showBack = true,
         showSettings = false,
         onBack = { presenter.back() },
+        kind = HeaderKind.Countries,
     )
     Row(
         modifier = Modifier
@@ -165,6 +167,7 @@ private fun StationDirectory(screen: AppScreen.StationList, presenter: WebRadioP
         showBack = true,
         showSettings = false,
         onBack = { presenter.back() },
+        kind = HeaderKind.StationList,
     )
     Row(
         modifier = Modifier

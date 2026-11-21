@@ -1,0 +1,50 @@
+cd "D:\Src\Screaming Yellow Fish\SYF-Media"
+
+Work on feature/desktop-host. Read applicable repository instructions.
+Preserve existing work. Do not commit or push.
+
+Implement only the first Kotlin-rendered UI proof.
+
+1. Add a Kotlin/JVM module named applet-desktop using Compose
+   Multiplatform for desktop.
+   Reuse the existing Kotlin version and Gradle wrapper.
+   Choose a compatible Compose version from official documentation.
+   Java runtime:
+   D:\Program Files\Android\Android Studio1\jbr
+
+2. Create a reusable AppletDemo composable containing:
+   - A dark background.
+   - Text: "Kotlin applet".
+   - A counter initially showing 0.
+   - One button labeled "Increment".
+   Clicking increments the counter using Kotlin Compose state.
+
+3. Put the composable in a ComposePanel, exposed through a small
+   desktop view class. Keep the content independent of its containing
+   window so we can embed it in the next increment.
+
+4. Add a minimal desktop entry point displaying that panel in a
+   655 × 306 client area. This entry point is the rendering proof.
+   WPF embedding follows separately.
+
+5. Add meaningful comments documenting the rendering ownership:
+   Kotlin owns this view, its controls, input handling, and state.
+   The eventual WPF adapter will host the native surface.
+
+Do not change the existing WPF screens, accepted logos, engine protocol,
+country directory, or Android application.
+Do not implement HWND embedding in this increment.
+No image searches, tracing, Python, or new artwork.
+
+Incrementally build this module's desktop distribution and required
+dependencies only. No Clean, Rebuild All, forced reruns, unrelated
+builds, or application launch.
+
+Every shell command block must start with cd to the repository.
+Retry intermittent download failures before changing configuration.
+Provide concrete progress updates during lengthy work.
+
+Report briefly:
+- Files added and their responsibilities.
+- Build result.
+- Distribution location and entry-point class for the next embedding step.

@@ -51,6 +51,12 @@ internal class WebRadioPresenter(
         refreshStations()
     }
 
+    /** Online radio Back. Hides the surface and leaves this JVM and its screen in place. */
+    fun returnToSource() {
+        DesktopTrace.event("navigation back", "target=wpf-source")
+        DesktopRuntime.requestHide()
+    }
+
     fun back() {
         val result = engine.back()
         DesktopTrace.event("navigation back", "success=${result.success}")

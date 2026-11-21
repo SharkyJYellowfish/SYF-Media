@@ -51,13 +51,23 @@ internal object DesktopRuntime {
                 continue
             }
             val response = handle(line)
-            println(encodeProtocolResponse(response))
-            System.out.flush()
+            synchronized(System.out) {
+                println(encodeProtocolResponse(response))
+                System.out.flush()
+            }
         }
 
         DesktopTrace.event("stdin closed; shutting down")
         EmbeddedHost.shutdown()
         exitProcess(0)
+    }
+
+    /** Asks the WPF host to run the existing hide-surface path. */
+    fun requestHide() {
+        synchronized(System.out) {
+            println("applet-desktop: request-hide")
+            System.out.flush()
+        }
     }
 
     private fun handle(line: String): ProtocolResponse {

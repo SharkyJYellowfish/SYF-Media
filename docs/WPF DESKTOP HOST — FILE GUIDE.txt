@@ -1,0 +1,87 @@
+WPF DESKTOP HOST — FILE GUIDE
+
+This explains the roles indicated by the file names and implementation reports. I have the directory listing, not these source files, so exact internal behavior still requires source inspection.
+
+App.xaml
+The WPF application definition. Declares application-level resources and startup configuration, such as which window opens first.
+
+App.xaml.cs
+The C# code behind App.xaml. Defines the application class and provides a place for application startup, shutdown, and other lifecycle handling.
+
+AppletHwndHost.cs
+The WPF/native-window bridge. Uses HwndHost to provide the native container where the Kotlin applet window is embedded. Handles the container’s native-window lifecycle and its integration with WPF.
+
+ApplicationViewModel.cs
+Presentation state and commands for the Application property-sheet page. Connects the WPF Source screen and its user actions to the shared Kotlin connection, including showing or hiding the applet.
+
+Assets/
+Static artwork and other resources used by the desktop host. The listing does not show its contents.
+
+bin/
+Generated build output: the executable, compiled assemblies, and files needed to run the host. These are produced by the build.
+
+BooleanToVisibilityConverter.cs
+Converts a Boolean binding value into WPF Visibility. Lets XAML show or hide elements according to ViewModel state.
+
+ChildProcessJob.cs
+Manages the Windows Job Object used to contain the launched Java process. Its reported purpose is to prevent the Kotlin process from being left running when the host dies.
+
+DiagnosticsViewModel.cs
+Presentation state and commands for Engine Diagnostics. Exposes connection status, diagnostic output, and operations such as Start, Ping, and Stop to the WPF page.
+
+EngineConnection.cs
+The shared application-facing connection to the Kotlin runtime. The implementation reports identify it as part of the single process-owner path used by both property-sheet pages. It coordinates access to the session and exposes connection operations and diagnostics.
+
+EngineSession.cs
+The process and communication session beneath that connection. Handles launching Java and communicating over redirected stdin, stdout, and stderr, together with startup handshakes and process termination. The precise division between this file and EngineConnection.cs requires their source.
+
+HostTrace.cs
+The host’s tracing pipeline. Reportedly sends timestamped diagnostic events to the Diagnostics pane, the session log file, and Windows OutputDebugStringW.
+
+IconGeometryConverter.cs
+Converts icon identifiers into WPF vector geometry. Lets the host’s XAML select and draw icons without embedding the geometry directly into every button.
+
+launch-settings.example.json
+The tracked configuration template. Shows which machine-specific Java and Kotlin distribution settings must be supplied.
+
+launch-settings.json
+The local machine’s actual launch configuration, including Java and Kotlin distribution locations. This file is intentionally gitignored.
+
+LaunchSettings.cs
+The C# representation and loading logic for the launch configuration. Supplies the configured paths and startup information to the process-launching code.
+
+LogoArtwork.cs
+Artwork definitions for the host’s provider logos. Based on the implementation reports, this supports the accepted monochrome Amazon Music, iHeart, and SiriusXM marks.
+
+MainViewModel.cs
+The top-level ViewModel for the window. Organizes the Application and Diagnostics ViewModels around the shared connection.
+
+MainWindow.xaml
+The main WPF window’s visual definition: property-sheet pages, Source screen, embedded-app container placement, status area, styles, and bindings. The Kotlin applet draws its own content inside the hosted surface.
+
+MainWindow.xaml.cs
+The window’s code behind. Handles window-specific integration and lifecycle events, including the reported shutdown of the shared Kotlin session when the window closes.
+
+NativeMethods.cs
+Declarations and supporting definitions for calling Windows APIs from C#. Keeps native functions, constants, and structures in one place for HWND hosting and related operations. The exact APIs declared require source inspection.
+
+obj/
+Generated intermediate build files, including compiler inputs, generated WPF code, dependency information, and temporary assemblies. Used by the incremental build.
+
+ObservableObject.cs
+The common base for ViewModels that notify WPF when a property changes. Typically implements INotifyPropertyChanged so bindings update without manually refreshing controls.
+
+ProtocolMessages.cs
+C# message types for the host/Kotlin JSON protocol. Defines the data structures used when serializing requests and reading responses. Its current source determines exactly which messages it contains.
+
+RelayCommand.cs
+Adapts ViewModel methods into WPF ICommand objects. Allows controls to invoke actions through bindings and determine whether those actions are currently enabled.
+
+SourceTilePanel.cs
+A custom WPF layout panel for arranging the Source tiles. Its role is to control the tile layout rather than scattering positioning logic across individual buttons.
+
+SyfMedia.DesktopHost.csproj
+The WPF project definition. Specifies the .NET target, WPF support, output type, and any project-specific dependencies or build settings. This project was reported as targeting net9.0-windows.
+
+TextBoxAutoScroll.cs
+An attached behavior or helper for scrolling text boxes as new output arrives. Used to keep growing diagnostic logs visible without putting scrolling logic into each ViewModel.
