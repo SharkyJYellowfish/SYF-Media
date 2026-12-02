@@ -4,6 +4,9 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.runtime.remember
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -59,7 +62,8 @@ import androidx.compose.ui.unit.sp
  *   gear are not focusable and have no click.
  * - [HeaderKind.Countries]: select-coutries-screen.png. Same back and Source
  *   display, one-line title, no gear.
- * - [HeaderKind.Titled]: station details and notices. Return arrow and title.
+ * - [HeaderKind.Titled]: notices. Return arrow and title. The station-playing
+ *   screen uses [NowPlayingHeader] and does not use this header.
  *
  * web-radio-screen.png is 613×262. Header bottom rule is y=73. Dividers at
  * x=61, x=174, and x=544. Mapped onto the 591-wide band: back 60, source 110,
@@ -106,6 +110,64 @@ private fun headerText(size: androidx.compose.ui.unit.TextUnit, color: Color) = 
     lineHeight = size,
 )
 
+/**
+ * Station-playing header from Web-Station-Playing-Display.png.
+ * The grid, Source, and gear are marks. They do not take a click.
+ */
+@Composable
+internal fun NowPlayingHeader(onBack: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .offset(HeaderMetrics.OriginX, HeaderMetrics.OriginY)
+            .size(HeaderMetrics.Width, HeaderMetrics.Height),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        BackCell(onBack)
+        Divider()
+        Box(
+            modifier = Modifier.width(52.dp).fillMaxHeight(),
+            contentAlignment = Alignment.Center,
+        ) {
+            SelectionGrid()
+        }
+        Divider()
+        SourceCell(web = true, onClick = null)
+        Divider()
+        RadioOnlineTitle()
+        Box(Modifier.weight(1f))
+        Divider()
+        Box(
+            modifier = Modifier.width(HeaderMetrics.GearCellWidth).fillMaxHeight(),
+            contentAlignment = Alignment.Center,
+        ) {
+            GearMark()
+        }
+    }
+    Box(
+        Modifier
+            .offset(HeaderMetrics.OriginX, HeaderMetrics.RuleY)
+            .size(HeaderMetrics.Width, 1.dp)
+            .background(Color(0xFFE6E6E6)),
+    )
+}
+
+@Composable
+private fun SelectionGrid() {
+    Canvas(Modifier.size(18.dp)) {
+        val gap = 2.dp.toPx()
+        val cell = (size.minDimension - gap) / 2f
+        for (row in 0..1) {
+            for (column in 0..1) {
+                drawRect(
+                    color = HeaderInk,
+                    topLeft = Offset(column * (cell + gap), row * (cell + gap)),
+                    size = Size(cell, cell),
+                )
+            }
+        }
+    }
+}
+
 @Composable
 internal fun AppletHeader(
     title: String,
@@ -124,14 +186,14 @@ internal fun AppletHeader(
             .size(HeaderMetrics.Width, HeaderMetrics.Height),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (showBack && kind != HeaderKind.StationList) {
+        if (showBack) {
             BackCell(onBack)
             Divider()
         }
         if (kind == HeaderKind.StationList || kind == HeaderKind.OnlineMenu) {
             SourceCell(
                 web = kind == HeaderKind.StationList,
-                onClick = if (kind == HeaderKind.StationList && showBack) onBack else null,
+                onClick = null,
             )
             Divider()
             RadioOnlineTitle()
@@ -187,12 +249,15 @@ private fun MockupHeader(title: String, onBack: () -> Unit) {
             .background(Color.Black),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        val pressed = remember { MutableInteractionSource() }
+        val down = pressed.collectIsPressedAsState().value
         Box(
             modifier = Modifier
                 .width(MockBackWidth)
                 .fillMaxHeight()
-                .border(1.dp, MockRule)
-                .clickable(onClick = onBack),
+                .background(if (down) Color(0xFF333333) else Color.Black)
+                .border(1.dp, if (down) Color.White else MockRule)
+                .clickable(interactionSource = pressed, indication = null, onClick = onBack),
             contentAlignment = Alignment.TopStart,
         ) {
             MockReturnArrow(MockInk)
@@ -273,11 +338,14 @@ private fun MockReturnArrow(color: Color) {
 
 @Composable
 private fun BackCell(onBack: () -> Unit) {
+    val pressed = remember { MutableInteractionSource() }
+    val down = pressed.collectIsPressedAsState().value
     Box(
         modifier = Modifier
             .width(HeaderMetrics.BackCellWidth)
             .fillMaxHeight()
-            .clickable(onClick = onBack),
+            .background(if (down) Color(0xFF333333) else Color.Transparent)
+            .clickable(interactionSource = pressed, indication = null, onClick = onBack),
         contentAlignment = Alignment.CenterStart,
     ) {
         ReturnArrow(HeaderInk)

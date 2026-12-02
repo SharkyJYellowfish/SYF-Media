@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -215,49 +214,7 @@ private fun StationDirectory(screen: AppScreen.StationList, presenter: WebRadioP
 
 @Composable
 private fun StationDetails(screen: AppScreen.StationDetail, presenter: WebRadioPresenter) {
-    val station = presenter.stationSnapshot.stations.firstOrNull { it.uuid == screen.stationUuid }
-    AppletHeader(
-        title = station?.name ?: screen.countryName,
-        showBack = true,
-        showSettings = false,
-        onBack = { presenter.back() },
-    )
-    Column(
-        modifier = Modifier
-            .offset(32.dp, 99.dp)
-            .width(591.dp),
-    ) {
-        if (station != null) {
-            MetadataLine("Country", station.countryCode.ifEmpty { screen.countryCode })
-            if (station.codec.isNotEmpty()) {
-                MetadataLine("Codec", station.codec)
-            }
-            if (station.bitrate > 0) {
-                MetadataLine("Bitrate", "${station.bitrate} kbps")
-            }
-            if (station.homepage.isNotEmpty()) {
-                MetadataLine("Homepage", station.homepage)
-            }
-            Spacer(Modifier.height(12.dp))
-        }
-        Text(
-            text = "Playback is not connected yet.",
-            color = TextPrimary,
-            fontSize = 16.sp,
-        )
-    }
-}
-
-@Composable
-private fun MetadataLine(label: String, value: String) {
-    Text(
-        text = "$label: $value",
-        color = TextPrimary,
-        fontSize = 14.sp,
-        maxLines = 2,
-        overflow = TextOverflow.Ellipsis,
-        modifier = Modifier.padding(bottom = 4.dp),
-    )
+    StationPlaying(screen, presenter)
 }
 
 @Composable

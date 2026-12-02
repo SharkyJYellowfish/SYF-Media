@@ -5,6 +5,7 @@ import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.screamingyellowfish.media.applet.desktop.playback.StationPlayback
 import com.screamingyellowfish.media.applet.desktop.radio.StationLoader
 import com.screamingyellowfish.media.engine.AppScreen
 import com.screamingyellowfish.media.engine.Engine
@@ -14,10 +15,13 @@ import javax.swing.SwingUtilities
 /**
  * Compose-facing navigation over the shared engine instance.
  * Directory fetches go through [StationLoader]; this class publishes screens.
+ * Station selection also starts [playback]. Leaving the detail screen does not
+ * stop it.
  */
 internal class WebRadioPresenter(
     private val engine: Engine,
     private val loader: StationLoader,
+    internal val playback: StationPlayback = DesktopRuntime.playback,
 ) {
     var screen: AppScreen by mutableStateOf(engine.currentScreen())
         private set
@@ -47,6 +51,15 @@ internal class WebRadioPresenter(
         val result = engine.select(itemId)
         DesktopTrace.event("navigation select", "id=$itemId success=${result.success} ${result.message}")
         screen = result.screen
+        val detail = result.screen as? AppScreen.StationDetail
+        if (result.success && detail != null) {
+            val station = engine.stationCatalog.station(detail.stationUuid)
+            if (station == null) {
+                playback.unavailable(detail.stationUuid)
+            } else {
+                playback.replace(station)
+            }
+        }
         maybeLoadStations()
         refreshStations()
     }

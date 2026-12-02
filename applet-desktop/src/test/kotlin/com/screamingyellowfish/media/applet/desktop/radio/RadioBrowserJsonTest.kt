@@ -1,5 +1,6 @@
 package com.screamingyellowfish.media.applet.desktop.radio
 
+import com.screamingyellowfish.media.applet.desktop.stationGenreLine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -35,6 +36,27 @@ class RadioBrowserJsonTest {
         assertEquals("http://example.invalid", station.homepage)
         assertEquals("MP3", station.codec)
         assertEquals(128, station.bitrate)
+        assertEquals("jazz", station.tags)
+    }
+
+    @Test
+    fun keepsCombinedTagsForThePlayingScreen() {
+        val json = """
+            [
+              {
+                "stationuuid": "tags-1",
+                "name": "Night Shift",
+                "url": "http://example.invalid/night",
+                "tags": "90s, Pop general, 80s"
+              }
+            ]
+        """.trimIndent()
+        assertEquals("90s, Pop general, 80s", RadioBrowserJson.parse(json).stations.single().tags)
+        assertEquals(
+            "90s, Pop general, 80s",
+            stationGenreLine("90s,Pop general, 80s"),
+        )
+        assertEquals("", stationGenreLine(" , , "))
     }
 
     @Test
@@ -64,6 +86,36 @@ class RadioBrowserJsonTest {
         assertEquals(2, parsed.rawCount)
         assertEquals(1, parsed.stations.size)
         assertEquals("First", parsed.stations.single().name)
+    }
+
+    @Test
+    fun emptyTagsAndFaviconStayEmptyAndPresentValuesAreKept() {
+        val json = """
+            [
+              {
+                "stationuuid": "169367bf-2335-4e7e-9f73-574ffae50ab0",
+                "name": "Be One - Xmas",
+                "codec": "MP3",
+                "tags": "",
+                "favicon": ""
+              },
+              {
+                "stationuuid": "with-art",
+                "name": "Night Shift",
+                "tags": "christmas, pop",
+                "favicon": "https://example.invalid/logo.png"
+              }
+            ]
+        """.trimIndent()
+        val stations = RadioBrowserJson.parse(json).stations
+        val beOne = stations.first()
+        assertEquals("", beOne.tags)
+        assertEquals("", beOne.faviconUrl)
+        assertEquals("", stationGenreLine(beOne.tags))
+        val withArt = stations.last()
+        assertEquals("christmas, pop", withArt.tags)
+        assertEquals("christmas, pop", stationGenreLine(withArt.tags))
+        assertEquals("https://example.invalid/logo.png", withArt.faviconUrl)
     }
 
     @Test

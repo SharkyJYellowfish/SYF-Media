@@ -114,7 +114,7 @@ internal class StationLoader(
                         catalog.applyFailure(
                             current.generation,
                             current.countryCode,
-                            RadioBrowserDirectory.safe(ex),
+                            DirectoryUnreachable,
                         )
                         trace(
                             "directory terminal failure",
@@ -127,3 +127,6 @@ internal class StationLoader(
         }
     }
 }
+
+/** Shown on the station list. The exception text stays in the directory trace. */
+internal const val DirectoryUnreachable = "The station directory could not be reached."

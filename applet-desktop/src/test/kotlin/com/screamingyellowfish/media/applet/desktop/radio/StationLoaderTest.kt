@@ -6,8 +6,10 @@ import com.screamingyellowfish.media.engine.StationCatalog
 import com.screamingyellowfish.media.engine.StationDirectory
 import com.screamingyellowfish.media.engine.StationFetchResult
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.net.UnknownHostException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -87,6 +89,31 @@ class StationLoaderTest {
         assertEquals(listOf(0, 8, 8), offsets.toList())
         assertTrue(limits.all { it == StationBatchSize })
         assertEquals(9, catalog.snapshot("FR").stations.size)
+    }
+
+    @Test
+    fun unreachableDirectoryExplainsTheFailureAndRetryRepeatsIt() {
+        val catalog = StationCatalog()
+        val calls = AtomicInteger(0)
+        val directory = StationDirectory { _, offset, _, _ ->
+            val n = calls.incrementAndGet()
+            if (n == 1) {
+                throw UnknownHostException("de1.api.radio-browser.info")
+            }
+            assertEquals(0, offset)
+            StationFetchResult("rb.example", listOf(station("kept")), 1)
+        }
+        val traces = CopyOnWriteArrayList<String>()
+        val loader = StationLoader(catalog, directory, { name, detail -> traces += "$name $detail" }, { it.run() })
+        loader.request("US")
+        waitUntil { catalog.snapshot("US").status == StationCatalog.Status.Error }
+        assertEquals(DirectoryUnreachable, catalog.snapshot("US").error)
+        assertFalse(catalog.snapshot("US").error!!.contains("UnknownHostException"))
+        waitUntil { traces.any { it.contains("UnknownHostException") } }
+        loader.request("US", retry = true)
+        waitUntil { catalog.snapshot("US").status == StationCatalog.Status.Complete }
+        assertEquals(listOf("kept"), catalog.snapshot("US").stations.map { it.uuid })
+        assertEquals(2, calls.get())
     }
 
     @Test

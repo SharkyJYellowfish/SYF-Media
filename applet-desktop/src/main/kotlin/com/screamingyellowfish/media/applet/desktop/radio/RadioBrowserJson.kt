@@ -83,6 +83,7 @@ internal object RadioBrowserJson {
             faviconUrl = stringField(body, "favicon"),
             codec = stringField(body, "codec"),
             bitrate = intField(body, "bitrate"),
+            tags = stringField(body, "tags"),
         )
     }
 

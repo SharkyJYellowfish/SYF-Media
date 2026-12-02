@@ -14,6 +14,8 @@ data class Station(
     val faviconUrl: String,
     val codec: String,
     val bitrate: Int,
+    /** Radio Browser tags, comma-separated. Empty when the directory omitted them. */
+    val tags: String = "",
 )
 
 data class StationFetchResult(

@@ -1,5 +1,7 @@
 package com.screamingyellowfish.media.applet.desktop
 
+import com.screamingyellowfish.media.applet.desktop.playback.StationPlayback
+import com.screamingyellowfish.media.applet.desktop.playback.VlcAudioSession
 import com.screamingyellowfish.media.applet.desktop.radio.RadioBrowserDirectory
 import com.screamingyellowfish.media.applet.desktop.radio.StationLoader
 import com.screamingyellowfish.media.engine.Engine
@@ -21,6 +23,14 @@ import kotlin.system.exitProcess
  */
 internal object DesktopRuntime {
     val engine = Engine()
+
+    /**
+     * One audio-only player for this process. Station selection starts it.
+     * Back, country browsing, and hiding the surface do not. Stdin closing
+     * releases it, which is the process shutdown path.
+     */
+    val playback = StationPlayback(sessions = { VlcAudioSession() })
+
     val stationLoader by lazy {
         StationLoader(
             catalog = engine.stationCatalog,
@@ -58,6 +68,7 @@ internal object DesktopRuntime {
         }
 
         DesktopTrace.event("stdin closed; shutting down")
+        playback.release()
         EmbeddedHost.shutdown()
         exitProcess(0)
     }

@@ -33,5 +33,12 @@ dependencies {
     implementation(compose.desktop.currentOs)
     implementation(libs.jna)
     implementation(libs.jna.platform)
+    // vlcj-natives brings jna-jpms 5.16.0. This module already uses jna 5.17.0.
+    // Keep that single pair so the libvlc binding and the existing Win32 JNA
+    // calls do not load two copies of com.sun.jna.
+    implementation("uk.co.caprica:vlcj:4.12.1") {
+        exclude(group = "net.java.dev.jna", module = "jna-jpms")
+        exclude(group = "net.java.dev.jna", module = "jna-platform-jpms")
+    }
     testImplementation(libs.junit)
 }
