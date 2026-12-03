@@ -62,6 +62,21 @@ internal class StationPlayback(
     var nowPlaying: String by mutableStateOf("")
         private set
 
+    /**
+     * Verified player artwork address for the current title. Empty when the
+     * player did not supply one. This is not an ICY StreamUrl or a looked-up cover.
+     */
+    var trackArtworkUrl: String by mutableStateOf("")
+        private set
+
+    /** Player-supplied artist. Empty when the title arrived as one combined string. */
+    var trackArtist: String by mutableStateOf("")
+        private set
+
+    /** Player-supplied song title. Empty when the title arrived as one combined string. */
+    var trackSong: String by mutableStateOf("")
+        private set
+
     /** Whole seconds left in the selection budget. Null once playback is resolved. */
     var secondsRemaining: Int? by mutableStateOf(null)
         private set
@@ -73,6 +88,8 @@ internal class StationPlayback(
     private val worker = AtomicReference(newWorker())
     private var session: AudioSession? = null
     private var activeStation: Station? = null
+    private var shownTrack = ""
+    private var shownArt = ""
     private var activeUuid = ""
     private var activeCodec = ""
     private var attempt = 0
@@ -142,12 +159,34 @@ internal class StationPlayback(
             clearNowPlaying()
         }
 
-        override fun onNowPlaying(generation: Long, text: String) {
-            val accepted = synchronized(recoveryLock) { currentAttempt(generation) }
-            if (!accepted) {
-                return
+        override fun onNowPlaying(
+            generation: Long,
+            text: String,
+            artworkUrl: String,
+            artist: String,
+            song: String,
+        ) {
+            val published = synchronized(recoveryLock) {
+                if (!currentAttempt(generation)) {
+                    return
+                }
+                val accepted = trackArtworkAddress(artworkUrl, activeStation)
+                val art = when {
+                    text.isBlank() -> {
+                        shownTrack = ""
+                        shownArt = ""
+                        ""
+                    }
+                    text == shownTrack && accepted.isEmpty() -> shownArt
+                    else -> {
+                        shownTrack = text
+                        shownArt = accepted
+                        accepted
+                    }
+                }
+                PublishedTrack(text, art, artist.trim(), song.trim())
             }
-            publishNowPlaying(generation, text)
+            publishNowPlaying(generation, published)
         }
     }
 
@@ -601,23 +640,60 @@ internal class StationPlayback(
         }
     }
 
-    private fun publishNowPlaying(generation: Long, text: String) {
+    private fun publishNowPlaying(generation: Long, published: PublishedTrack) {
         val epoch = nowPlayingEpoch.incrementAndGet()
         onUi {
             if (!released.get() && epoch == nowPlayingEpoch.get() && generation == attemptToken.get()) {
-                nowPlaying = text
+                nowPlaying = published.text
+                trackArtworkUrl = published.artworkUrl
+                trackArtist = if (published.text.isBlank()) "" else published.artist
+                trackSong = if (published.text.isBlank()) "" else published.song
+                DesktopTrace.event(
+                    "playback artwork",
+                    "result=${if (published.text.isBlank()) "cleared" else if (published.artworkUrl.isBlank()) "absent" else "supplied"}",
+                )
             }
         }
     }
 
     private fun clearNowPlaying() {
+        synchronized(recoveryLock) {
+            shownTrack = ""
+            shownArt = ""
+        }
         val epoch = nowPlayingEpoch.incrementAndGet()
         onUi {
             if (!released.get() && epoch == nowPlayingEpoch.get()) {
                 nowPlaying = ""
+                trackArtworkUrl = ""
+                trackArtist = ""
+                trackSong = ""
             }
         }
     }
+
+    /** A cover address from this title, never the station's own image or stream. */
+    private fun trackArtworkAddress(url: String, station: Station?): String {
+        val trimmed = url.trim()
+        val scheme = trimmed.substringBefore(':', missingDelimiterValue = "").lowercase()
+        if (scheme != "http" && scheme != "https") {
+            return ""
+        }
+        if (station != null) {
+            val own = listOf(station.faviconUrl, station.homepage, station.streamUrl, station.originalUrl)
+            if (own.any { it.isNotBlank() && trimmed.equals(it.trim(), ignoreCase = true) }) {
+                return ""
+            }
+        }
+        return trimmed
+    }
+
+    private data class PublishedTrack(
+        val text: String,
+        val artworkUrl: String,
+        val artist: String,
+        val song: String,
+    )
 
     private data class Request(val token: Long, val station: Station, val attempt: Int)
 

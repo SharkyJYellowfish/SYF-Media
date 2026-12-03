@@ -60,6 +60,12 @@ internal fun StationPlaying(screen: AppScreen.StationDetail, presenter: WebRadio
         status = presenter.playback.status,
         secondsRemaining = presenter.playback.secondsRemaining,
         logoUrl = station?.faviconUrl.orEmpty(),
+        stationUuid = station?.uuid.orEmpty(),
+        homepage = station?.homepage.orEmpty(),
+        artworkUrl = presenter.playback.trackArtworkUrl,
+        trackArtist = presenter.playback.trackArtist,
+        trackSong = presenter.playback.trackSong,
+        catalogLookup = true,
         onBack = { presenter.back() },
     )
 }
@@ -73,6 +79,12 @@ internal fun StationPlayingContent(
     secondsRemaining: Int?,
     logoUrl: String,
     onBack: () -> Unit,
+    stationUuid: String = "",
+    homepage: String = "",
+    artworkUrl: String = "",
+    trackArtist: String = "",
+    trackSong: String = "",
+    catalogLookup: Boolean = false,
 ) {
     NowPlayingHeader(onBack)
     Row(
@@ -127,7 +139,8 @@ internal fun StationPlayingContent(
             WebBadge()
             StarMark(Modifier.padding(start = 10.dp, top = 1.dp).size(16.dp))
             Box(Modifier.padding(start = 12.dp).size(112.dp)) {
-                StationLogo(logoUrl)
+                StationLogo(stationUuid, name, logoUrl, homepage)
+                TrackCover(stationUuid, nowPlaying, trackArtist, trackSong, artworkUrl, catalogLookup)
             }
         }
     }
@@ -146,11 +159,11 @@ internal fun StationPlayingContent(
 }
 
 @Composable
-private fun StationLogo(url: String) {
-    var image by remember(url) { mutableStateOf<ImageBitmap?>(null) }
+private fun StationLogo(uuid: String, name: String, faviconUrl: String, homepage: String) {
+    var image by remember(uuid) { mutableStateOf<ImageBitmap?>(null) }
     val artwork = remember {
         StationArtwork(
-            fetch = ::fetchStationLogo,
+            resolve = ::productionResolve,
             decode = ::decodeStationLogo,
             onUi = { runnable ->
                 if (SwingUtilities.isEventDispatchThread()) runnable.run() else SwingUtilities.invokeLater(runnable)
@@ -158,8 +171,9 @@ private fun StationLogo(url: String) {
             worker = stationArtworkExecutor,
         )
     }
-    DisposableEffect(url) {
-        artwork.load(url) { image = it }
+    DisposableEffect(uuid, faviconUrl, homepage) {
+        image = null
+        artwork.load(StationLogoRequest(uuid, name, faviconUrl, homepage)) { image = it }
         onDispose { artwork.cancel() }
     }
     val current = image ?: return
@@ -171,16 +185,84 @@ private fun StationLogo(url: String) {
     )
 }
 
-internal fun decodeStationLogo(bytes: ByteArray): ImageBitmap? {
+@Composable
+private fun TrackCover(
+    stationUuid: String,
+    nowPlaying: String,
+    trackArtist: String,
+    trackSong: String,
+    artworkUrl: String,
+    catalogLookup: Boolean,
+) {
+    var image by remember(stationUuid, nowPlaying, trackArtist, trackSong, artworkUrl) {
+        mutableStateOf<ImageBitmap?>(null)
+    }
+    val artwork = remember {
+        StationArtwork(
+            resolve = { request, cancelled, slot ->
+                if (request.homepage == "catalog") {
+                    val decision = sharedAlbumCatalog.resolve(
+                        TrackIdentity(request.name, request.faviconUrl),
+                        cancelled,
+                        slot,
+                    )
+                    val matched = decision as? CatalogDecision.Matched
+                    matched?.bytes?.let { ResolvedLogo(it, "catalog") }
+                } else {
+                    resolveTrackArtwork(request.faviconUrl, productionArtworkCache(), cancelled, slot)
+                        ?.let { ResolvedLogo(it, "track") }
+                }
+            },
+            decode = { bytes, source -> decodeStationLogo(bytes, source) },
+            onUi = { runnable ->
+                if (SwingUtilities.isEventDispatchThread()) runnable.run() else SwingUtilities.invokeLater(runnable)
+            },
+            worker = trackArtworkExecutor,
+        )
+    }
+    DisposableEffect(stationUuid, nowPlaying, trackArtist, trackSong, artworkUrl, catalogLookup) {
+        image = null
+        val request = if (catalogLookup || artworkUrl.isNotBlank()) {
+            playingArtworkRequest(stationUuid, trackArtist, trackSong, nowPlaying, artworkUrl)
+        } else {
+            null
+        }
+        if (request == null) {
+            artwork.cancel()
+            if (catalogLookup && artworkUrl.isBlank() && nowPlaying.isNotBlank()) {
+                val reason = catalogSkipReason(trackArtist, trackSong, nowPlaying)
+                if (reason != null) {
+                    DesktopTrace.event("playback artwork", "result=absent reason=$reason source=catalog")
+                }
+            }
+        } else {
+            artwork.load(request) { image = it }
+        }
+        onDispose { artwork.cancel() }
+    }
+    val current = image ?: return
+    Image(
+        bitmap = current,
+        contentDescription = null,
+        modifier = Modifier.fillMaxSize(),
+        contentScale = ContentScale.Fit,
+    )
+}
+
+internal fun decodeStationLogo(bytes: ByteArray, source: String = "directory"): ImageBitmap? {
+    val payload = embeddedPng(bytes) ?: bytes
     val image = try {
-        org.jetbrains.skia.Image.makeFromEncoded(bytes)?.toComposeImageBitmap()
+        org.jetbrains.skia.Image.makeFromEncoded(payload)?.toComposeImageBitmap()
     } catch (ex: Exception) {
         null
     }
     if (image == null) {
-        DesktopTrace.event("playback logo", "result=decode kind=${logoKind(bytes)} bytes=${bytes.size}")
+        DesktopTrace.event(
+            "playback logo",
+            "result=decode source=$source kind=${logoKind(payload)} bytes=${payload.size}",
+        )
     } else {
-        DesktopTrace.event("playback logo", "result=displayed bytes=${bytes.size}")
+        DesktopTrace.event("playback logo", "result=displayed source=$source bytes=${payload.size}")
     }
     return image
 }

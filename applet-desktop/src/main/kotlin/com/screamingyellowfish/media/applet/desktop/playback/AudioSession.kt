@@ -22,6 +22,16 @@ internal interface AudioSessionListener {
 
     fun onFailed(generation: Long, type: String)
 
-    /** Current-attempt stream text. Empty when the stream has no artist, title, or now-playing value. */
-    fun onNowPlaying(generation: Long, text: String)
+    /**
+     * Current-attempt stream text. Empty when the stream has no artist, title, or now-playing value.
+     * [artworkUrl] is verified player artwork only. An ICY StreamUrl is not artwork.
+     * [artist] and [song] are set only when the player supplied them as separate fields.
+     */
+    fun onNowPlaying(
+        generation: Long,
+        text: String,
+        artworkUrl: String = "",
+        artist: String = "",
+        song: String = "",
+    )
 }

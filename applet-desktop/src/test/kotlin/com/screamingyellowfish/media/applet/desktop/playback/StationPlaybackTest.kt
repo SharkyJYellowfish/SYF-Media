@@ -369,6 +369,90 @@ class StationPlaybackTest {
         val second = fake.generations.last()
         fake.callback?.onNowPlaying(second, "Night Bus")
         assertEquals("Night Bus", playback.nowPlaying)
+        assertEquals("", playback.trackArtworkUrl)
+        playback.release()
+    }
+
+    @Test
+    fun trackArtworkFollowsTheTitleAndARepeatedTitleKeepsItsCover() {
+        val fake = FakeSession()
+        val playback = playback(fake)
+        playback.replace(station("a", "http://example.invalid/a"))
+        playback.awaitIdle()
+        val generation = fake.generations.single()
+        fake.callback?.onNowPlaying(generation, "Ada Vega - Glass Hour", "https://covers.example/glass.png")
+        assertEquals("Ada Vega - Glass Hour", playback.nowPlaying)
+        assertEquals("https://covers.example/glass.png", playback.trackArtworkUrl)
+        fake.callback?.onNowPlaying(generation, "Ada Vega - Glass Hour", "")
+        assertEquals("https://covers.example/glass.png", playback.trackArtworkUrl)
+        fake.callback?.onNowPlaying(generation, "Night Bus", "")
+        assertEquals("Night Bus", playback.nowPlaying)
+        assertEquals("", playback.trackArtworkUrl)
+        fake.callback?.onNowPlaying(generation, "", "https://covers.example/glass.png")
+        assertEquals("", playback.nowPlaying)
+        assertEquals("", playback.trackArtworkUrl)
+        playback.release()
+    }
+
+    @Test
+    fun stationChangeDropsArtworkAndALateResultCannotRestoreIt() {
+        val fake = FakeSession()
+        val playback = playback(fake)
+        playback.replace(station("a", "http://example.invalid/a"))
+        playback.awaitIdle()
+        val first = fake.generations.single()
+        fake.callback?.onNowPlaying(first, "Ada Vega - Glass Hour", "https://covers.example/glass.png")
+        playback.replace(station("b", "http://example.invalid/b"))
+        assertEquals("", playback.nowPlaying)
+        assertEquals("", playback.trackArtworkUrl)
+        fake.callback?.onNowPlaying(first, "Ada Vega - Glass Hour", "https://covers.example/glass.png")
+        playback.awaitIdle()
+        assertEquals("", playback.trackArtworkUrl)
+        val second = fake.generations.last()
+        fake.callback?.onNowPlaying(second, "Night Bus", "https://covers.example/night.png")
+        assertEquals("https://covers.example/night.png", playback.trackArtworkUrl)
+        playback.release()
+    }
+
+    @Test
+    fun stationImageAndStreamAddressAreNotUsedAsTrackArtwork() {
+        val fake = FakeSession()
+        val playback = playback(fake)
+        playback.replace(
+            station(
+                "a",
+                "http://example.invalid/a",
+                faviconUrl = "https://cdn.example/logo.png",
+                homepage = "https://station.example/",
+            ),
+        )
+        playback.awaitIdle()
+        val generation = fake.generations.single()
+        fake.callback?.onNowPlaying(generation, "Ada Vega - Glass Hour", "https://cdn.example/logo.png")
+        assertEquals("", playback.trackArtworkUrl)
+        fake.callback?.onNowPlaying(generation, "Ada Vega - Glass Hour", "https://station.example/")
+        assertEquals("", playback.trackArtworkUrl)
+        fake.callback?.onNowPlaying(generation, "Ada Vega - Glass Hour", "http://example.invalid/a")
+        assertEquals("", playback.trackArtworkUrl)
+        fake.callback?.onNowPlaying(generation, "Ada Vega - Glass Hour", "https://covers.example/glass.png")
+        assertEquals("https://covers.example/glass.png", playback.trackArtworkUrl)
+        playback.release()
+    }
+
+    @Test
+    fun separateArtistAndSongClearWithTheStation() {
+        val fake = FakeSession()
+        val playback = playback(fake)
+        playback.replace(station("a", "http://example.invalid/a"))
+        playback.awaitIdle()
+        val generation = fake.generations.single()
+        fake.callback?.onNowPlaying(generation, "Eagles - Take It Easy", "", "Eagles", "Take It Easy")
+        assertEquals("Eagles", playback.trackArtist)
+        assertEquals("Take It Easy", playback.trackSong)
+        assertEquals("", playback.trackArtworkUrl)
+        playback.replace(station("b", "http://example.invalid/b"))
+        assertEquals("", playback.trackArtist)
+        assertEquals("", playback.trackSong)
         playback.release()
     }
 
@@ -589,15 +673,21 @@ private class ManualRetries : RetryTiming {
     }
 }
 
-private fun station(uuid: String, streamUrl: String, codec: String = "MP3"): Station {
+private fun station(
+    uuid: String,
+    streamUrl: String,
+    codec: String = "MP3",
+    faviconUrl: String = "",
+    homepage: String = "",
+): Station {
     return Station(
         uuid = uuid,
         name = uuid,
         countryCode = "US",
         streamUrl = streamUrl,
         originalUrl = streamUrl,
-        homepage = "",
-        faviconUrl = "",
+        homepage = homepage,
+        faviconUrl = faviconUrl,
         codec = codec,
         bitrate = 128,
     )

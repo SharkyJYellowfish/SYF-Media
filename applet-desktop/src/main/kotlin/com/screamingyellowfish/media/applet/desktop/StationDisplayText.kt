@@ -114,8 +114,13 @@ private val streamFileExtensions = setOf(
 )
 
 /** Value of an ICY StreamTitle field. Null when that field is absent. */
-internal fun icyStreamTitle(meta: String): String? {
-    val key = "StreamTitle='"
+internal fun icyStreamTitle(meta: String): String? = icyStreamField(meta, "StreamTitle")
+
+/** Value of an ICY StreamUrl field from the same metadata block. Null when absent. */
+internal fun icyStreamUrl(meta: String): String? = icyStreamField(meta, "StreamUrl")
+
+private fun icyStreamField(meta: String, name: String): String? {
+    val key = "$name='"
     val start = meta.indexOf(key)
     if (start < 0) {
         return null

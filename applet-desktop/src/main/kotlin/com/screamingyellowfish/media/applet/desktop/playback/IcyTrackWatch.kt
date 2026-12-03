@@ -2,6 +2,7 @@ package com.screamingyellowfish.media.applet.desktop.playback
 
 import com.screamingyellowfish.media.applet.desktop.DesktopTrace
 import com.screamingyellowfish.media.applet.desktop.icyStreamTitle
+import com.screamingyellowfish.media.applet.desktop.icyStreamUrl
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URI
@@ -13,7 +14,7 @@ import java.net.URI
  * thread.
  */
 internal class IcyTrackWatch(
-    private val onTrack: (generation: Long, text: String) -> Unit,
+    private val onTrack: (generation: Long, text: String, artworkUrl: String) -> Unit,
 ) {
     private val lock = Any()
     private var connection: HttpURLConnection? = null
@@ -99,18 +100,24 @@ internal class IcyTrackWatch(
                 if (!readFully(input, bytes, generation)) {
                     return
                 }
-                val title = icyStreamTitle(bytes.toString(Charsets.UTF_8)) ?: continue
+                val block = bytes.toString(Charsets.UTF_8)
+                val title = icyStreamTitle(block) ?: continue
+                val artwork = icyStreamUrl(block).orEmpty()
+                val signature = title + "\n" + artwork
                 val changed = synchronized(lock) {
-                    if (this.generation != generation || title == lastText) {
+                    if (this.generation != generation || signature == lastText) {
                         false
                     } else {
-                        lastText = title
+                        lastText = signature
                         true
                     }
                 }
                 if (changed) {
-                    DesktopTrace.event("playback icy", "result=updated")
-                    onTrack(generation, title)
+                    DesktopTrace.event(
+                        "playback icy",
+                        "result=updated artwork=${if (artwork.isBlank()) 0 else 1}",
+                    )
+                    onTrack(generation, title, artwork)
                 }
             }
         } catch (ex: Throwable) {

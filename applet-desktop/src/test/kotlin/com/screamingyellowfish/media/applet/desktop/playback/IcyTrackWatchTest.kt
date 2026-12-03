@@ -13,7 +13,7 @@ class IcyTrackWatchTest {
     @Test
     fun cancellationReturnsWhileTheReaderIsBlocked() {
         val titles = mutableListOf<Long>()
-        val watch = IcyTrackWatch { generation, _ ->
+        val watch = IcyTrackWatch { generation, _, _ ->
             synchronized(titles) { titles += generation }
         }
         val server = ServerSocket(0)
@@ -45,7 +45,7 @@ class IcyTrackWatchTest {
         val received = AtomicReference<Pair<Long, String>?>(null)
         val failed = CountDownLatch(1)
         val arrived = CountDownLatch(1)
-        val watch = IcyTrackWatch { generation, text ->
+        val watch = IcyTrackWatch { generation, text, _ ->
             if (generation == 1L) {
                 failed.countDown()
                 throw Error("metadata failed")
@@ -63,6 +63,22 @@ class IcyTrackWatchTest {
             assertTrue(arrived.await(3, TimeUnit.SECONDS))
         }
         assertEquals(2L to "A - B", received.get())
+        watch.stop()
+    }
+
+    @Test
+    fun streamUrlArrivesWithTheTitleThatSuppliedIt() {
+        val received = AtomicReference<Triple<Long, String, String>?>(null)
+        val arrived = CountDownLatch(1)
+        val watch = IcyTrackWatch { generation, text, artwork ->
+            received.set(Triple(generation, text, artwork))
+            arrived.countDown()
+        }
+        serve(icyBody("Ada Vega - Glass Hour", "https://covers.example/glass.png")) { port ->
+            watch.start("http://127.0.0.1:$port/cover", 4L)
+            assertTrue(arrived.await(3, TimeUnit.SECONDS))
+        }
+        assertEquals(Triple(4L, "Ada Vega - Glass Hour", "https://covers.example/glass.png"), received.get())
         watch.stop()
     }
 }
@@ -114,8 +130,13 @@ private fun writeBody(socket: Socket, body: ByteArray) {
     output.flush()
 }
 
-private fun icyBody(title: String): ByteArray {
-    val field = "StreamTitle='$title';"
+private fun icyBody(title: String, streamUrl: String = ""): ByteArray {
+    val field = buildString {
+        append("StreamTitle='$title';")
+        if (streamUrl.isNotEmpty()) {
+            append("StreamUrl='$streamUrl';")
+        }
+    }
     val padded = field.padEnd(((field.length + 15) / 16) * 16, '\u0000')
     val meta = padded.toByteArray(Charsets.UTF_8)
     return ByteArray(16) + byteArrayOf((meta.size / 16).toByte()) + meta

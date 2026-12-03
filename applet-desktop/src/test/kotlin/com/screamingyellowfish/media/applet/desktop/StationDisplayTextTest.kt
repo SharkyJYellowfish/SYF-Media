@@ -47,6 +47,11 @@ class StationDisplayTextTest {
         assertEquals("", streamNowPlaying(null, "https://example.invalid/radio.mp3", null, "Antwerpen FM"))
         assertEquals("Adele - Rolling In The Deep", icyStreamTitle("StreamTitle='Adele - Rolling In The Deep';StreamUrl='';"))
         assertNull(icyStreamTitle("StreamUrl='';"))
+        assertEquals(
+            "https://covers.example/glass.png",
+            icyStreamUrl("StreamTitle='Adele - Rolling In The Deep';StreamUrl='https://covers.example/glass.png';"),
+        )
+        assertNull(icyStreamUrl("StreamTitle='Adele - Rolling In The Deep';"))
     }
 }
 
@@ -55,19 +60,26 @@ class StationArtworkTest {
     fun laterLogoReplacesAnOlderResultAndAFailureDeliversNothing() {
         val queued = mutableListOf<Runnable>()
         val artwork = StationArtwork(
-            fetch = { url -> if (url.endsWith("/missing")) null else url.toByteArray() },
-            decode = { bytes -> String(bytes) },
+            resolve = { request, _, _ ->
+                if (request.faviconUrl.endsWith("/missing") || request.faviconUrl.isEmpty()) {
+                    null
+                } else {
+                    ResolvedLogo(request.faviconUrl.toByteArray(), "directory")
+                }
+            },
+            decode = { bytes, _ -> String(bytes) },
             onUi = { it.run() },
             worker = Executor { command -> queued.add(command) },
         )
         val seen = mutableListOf<String?>()
-        artwork.load("http://example.invalid/first", { seen += it })
-        artwork.load("http://example.invalid/second", { seen += it })
+        artwork.load(logoRequest("http://example.invalid/first"), { seen += it })
+        artwork.load(logoRequest("http://example.invalid/second"), { seen += it })
         queued.removeAt(queued.lastIndex).let(Runnable::run)
         queued.removeAt(0).let(Runnable::run)
-        artwork.load("http://example.invalid/missing", { seen += it })
+        artwork.load(logoRequest("http://example.invalid/missing"), { seen += it })
         queued.removeAt(0).let(Runnable::run)
-        artwork.load("", { seen += it })
+        artwork.load(logoRequest(""), { seen += it })
+        queued.removeAt(queued.lastIndex).let(Runnable::run)
         assertEquals(listOf("http://example.invalid/second", null, null), seen)
     }
 
@@ -92,5 +104,32 @@ class StationArtworkTest {
         )
         assertNotNull(decodeStationLogo(png))
         assertNull(decodeStationLogo("<svg xmlns=\"http://www.w3.org/2000/svg\"/>".toByteArray()))
+        val ico = icoWithPng(png)
+        assertNotNull(decodeStationLogo(ico, "site-icon"))
     }
+}
+
+private fun logoRequest(favicon: String): StationLogoRequest {
+    return StationLogoRequest(uuid = "station", name = "Station", faviconUrl = favicon, homepage = "")
+}
+
+private fun icoWithPng(png: ByteArray): ByteArray {
+    val header = byteArrayOf(
+        0, 0, 1, 0, 1, 0,
+        1, 1, 0, 0, 1, 0, 32, 0,
+    )
+    val size = png.size
+    val offset = 22
+    return header +
+        byteArrayOf(
+            (size and 0xFF).toByte(),
+            ((size shr 8) and 0xFF).toByte(),
+            ((size shr 16) and 0xFF).toByte(),
+            ((size shr 24) and 0xFF).toByte(),
+            (offset and 0xFF).toByte(),
+            ((offset shr 8) and 0xFF).toByte(),
+            ((offset shr 16) and 0xFF).toByte(),
+            ((offset shr 24) and 0xFF).toByte(),
+        ) +
+        png
 }

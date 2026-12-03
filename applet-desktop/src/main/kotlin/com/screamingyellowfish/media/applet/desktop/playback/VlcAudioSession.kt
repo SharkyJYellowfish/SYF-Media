@@ -8,6 +8,7 @@ import uk.co.caprica.vlcj.log.LogLevel
 import uk.co.caprica.vlcj.log.NativeLog
 import com.screamingyellowfish.media.applet.desktop.playbackTrackSource
 import com.screamingyellowfish.media.applet.desktop.playbackTrackText
+import com.screamingyellowfish.media.applet.desktop.verifiedPlayerArtwork
 import uk.co.caprica.vlcj.media.Media
 import uk.co.caprica.vlcj.media.MediaEventAdapter
 import uk.co.caprica.vlcj.media.MediaEventListener
@@ -41,16 +42,22 @@ internal class VlcAudioSession : AudioSession {
     @Volatile private var openingGeneration: Long = 0
     private var stationLabel = ""
     private var icyText = ""
+    private var icyArt = ""
+    private var vlcArt = ""
+    private var vlcArtTitle = ""
+    private var lastPlayerText = ""
+    private var streamAddress = ""
     private var lastArtist: String? = null
     private var lastTitle: String? = null
     private var lastNowPlaying: String? = null
     private val metaLock = Any()
-    private val icyWatch = IcyTrackWatch { generation, text ->
+    private val icyWatch = IcyTrackWatch { generation, text, artwork ->
         val label = synchronized(metaLock) {
             if (openingGeneration != generation) {
                 return@IcyTrackWatch
             }
             icyText = text
+            icyArt = suppliedArtwork(artwork)
             stationLabel
         }
         publishStored(generation, label, "icy")
@@ -69,6 +76,9 @@ internal class VlcAudioSession : AudioSession {
                 NativeDiscovery(),
                 "--no-video",
                 "--intf=dummy",
+                // VLC's metadata fetchers look up a cover by artist and title.
+                // That can attach a different release, so they stay disabled.
+                // A cover is used only when this stream supplies its address.
                 "--no-metadata-network-access",
             )
             factory = created
@@ -92,14 +102,24 @@ internal class VlcAudioSession : AudioSession {
             openingFailure = null
             openingGeneration = generation
             stationLabel = stationName
+            streamAddress = streamUrl
             icyText = ""
+            icyArt = ""
+            vlcArt = ""
+            vlcArtTitle = ""
+            lastPlayerText = ""
             lastArtist = null
             lastTitle = null
             lastNowPlaying = null
         }
         val metaListener = object : MediaEventAdapter() {
             override fun mediaMetaChanged(media: Media, metaType: Meta) {
-                if (metaType != Meta.ARTIST && metaType != Meta.TITLE && metaType != Meta.NOW_PLAYING) {
+                if (
+                    metaType != Meta.ARTIST &&
+                    metaType != Meta.TITLE &&
+                    metaType != Meta.NOW_PLAYING &&
+                    metaType != Meta.ARTWORK_URL
+                ) {
                     return
                 }
                 publishMeta(media.meta(), generation, stationName, metaType.name)
@@ -144,8 +164,37 @@ internal class VlcAudioSession : AudioSession {
             lastArtist = meta.get(Meta.ARTIST)
             lastTitle = meta.get(Meta.TITLE)
             lastNowPlaying = meta.get(Meta.NOW_PLAYING)
+            val playerText = playbackTrackText(lastArtist, lastTitle, lastNowPlaying, null, stationName)
+            val artwork = suppliedArtwork(meta.get(Meta.ARTWORK_URL))
+            when {
+                artwork.isNotEmpty() -> {
+                    vlcArt = artwork
+                    vlcArtTitle = playerText
+                }
+                playerText != lastPlayerText && lastPlayerText.isNotEmpty() -> {
+                    vlcArt = ""
+                    vlcArtTitle = ""
+                }
+                vlcArt.isNotEmpty() && vlcArtTitle.isEmpty() && playerText.isNotEmpty() -> {
+                    vlcArtTitle = playerText
+                }
+            }
+            lastPlayerText = playerText
         }
         publishStored(generation, stationName, type)
+    }
+
+    /** http(s) address from the player's artwork field, never the stream address itself. */
+    private fun suppliedArtwork(value: String?): String {
+        val trimmed = value?.trim().orEmpty()
+        val scheme = trimmed.substringBefore(':', missingDelimiterValue = "").lowercase()
+        if (scheme != "http" && scheme != "https") {
+            return ""
+        }
+        if (trimmed.equals(streamAddress, ignoreCase = true)) {
+            return ""
+        }
+        return trimmed
     }
 
     private fun publishStored(generation: Long, stationName: String, type: String) {
@@ -153,6 +202,7 @@ internal class VlcAudioSession : AudioSession {
         val title: String?
         val nowPlaying: String?
         val icy: String
+        val artwork: String
         synchronized(metaLock) {
             if (openingGeneration != generation) {
                 return
@@ -161,15 +211,24 @@ internal class VlcAudioSession : AudioSession {
             title = lastTitle
             nowPlaying = lastNowPlaying
             icy = icyText
+            val text = playbackTrackText(artist, title, nowPlaying, icy, stationName)
+            artwork = verifiedPlayerArtwork(text, vlcArt, vlcArtTitle, icyArt)
         }
         val source = playbackTrackSource(artist, title, nowPlaying, icy, stationName)
+        val text = playbackTrackText(artist, title, nowPlaying, icy, stationName)
         DesktopTrace.event(
             "playback metadata",
             "type=$type artist=${present(artist)} title=${present(title)} nowPlaying=${present(nowPlaying)} " +
                 "titleIsStation=${sameStation(title, stationName)} nowPlayingIsStation=${sameStation(nowPlaying, stationName)} " +
-                "displayed=$source",
+                "displayed=$source artwork=${if (artwork.isEmpty()) 0 else 1} streamUrl=${if (icyArt.isEmpty()) 0 else 1}",
         )
-        listener?.onNowPlaying(generation, playbackTrackText(artist, title, nowPlaying, icy, stationName))
+        listener?.onNowPlaying(
+            generation,
+            text,
+            artwork,
+            artist = if (source == "artist-title") artist.orEmpty() else "",
+            song = if (source == "artist-title") title.orEmpty() else "",
+        )
     }
 
     override fun stop() {
