@@ -91,7 +91,8 @@ class Engine(
         )
     }
 
-    // 4×2 browse board matching the supplied Online radio reference. Countries is the only live tile.
+    // Four-column Web Radio board. Countries is the only live tile.
+    // The second row has two tiles; the other two cells stay empty.
     private fun webRadioMenu(): AppScreen.Tiles {
         return AppScreen.Tiles(
             eyebrow = "",
@@ -100,14 +101,12 @@ class Engine(
             allowsBack = true,
             columns = 4,
             items = listOf(
-                tile(LAST_SELECTED, "Last selected", "history-music", enabled = false, highlighted = false),
+                tile(LAST_SELECTED, "Previous\nselection", "history-music", enabled = false, highlighted = false),
                 tile(TOP_STATIONS, "Top stations", "antenna", enabled = false, highlighted = false),
                 tile(COUNTRIES, "Countries", "globe", enabled = true, highlighted = true),
                 tile(GENRES, "Genres", "guitar", enabled = false, highlighted = false),
                 tile(LANGUAGES, "Languages", "flag", enabled = false, highlighted = false),
                 tile(PODCASTS, "Podcasts", "podcast", enabled = false, highlighted = false),
-                tile(EDITORS_PICKS, "Editor's picks", "thumbs-up", enabled = false, highlighted = false),
-                tile(TOPICS, "Topics", "topics", enabled = false, highlighted = false),
             ),
         )
     }
@@ -185,8 +184,6 @@ class Engine(
         const val GENRES = "genres"
         const val LANGUAGES = "languages"
         const val PODCASTS = "podcasts"
-        const val EDITORS_PICKS = "editors-picks"
-        const val TOPICS = "topics"
         const val COUNTRY_PREFIX = "country-"
         const val STATION_PREFIX = "station-"
     }

@@ -81,6 +81,10 @@ internal class StationPlayback(
     var secondsRemaining: Int? by mutableStateOf(null)
         private set
 
+    /** Station [status] describes. Updated with [status] on the UI thread. */
+    var stationId: String by mutableStateOf("")
+        private set
+
     private val newest = AtomicLong()
     private val attemptToken = AtomicLong()
     private val pending = AtomicReference<Request?>(null)
@@ -90,7 +94,7 @@ internal class StationPlayback(
     private var activeStation: Station? = null
     private var shownTrack = ""
     private var shownArt = ""
-    private var activeUuid = ""
+    @Volatile private var activeUuid = ""
     private var activeCodec = ""
     private var attempt = 0
     @Volatile private var heardPlaying = false
@@ -620,8 +624,10 @@ internal class StationPlayback(
         if (released.get()) {
             return
         }
+        val uuid = activeUuid
         onUi {
             status = next
+            stationId = uuid
             if (next is PlaybackStatus.Playing || next is PlaybackStatus.Failed) {
                 secondsRemaining = null
             }

@@ -50,29 +50,63 @@ class AlbumArtworkTest {
     @Test
     fun plainTitleMatchesTheStudioRecordingAndNotTheLiveOrRemixVersions() {
         val chosen = selectRecording(sampleRecordings(), TrackIdentity("Eagles", "Take It Easy")) as RecordingSelection.Chosen
-        assertEquals("studio", chosen.recordingId)
-        assertEquals("rel-comp", chosen.releases.first().id)
+        assertEquals("studio", chosen.candidates.first().recordingId)
+        assertEquals("rel-comp", chosen.candidates.first().release.id)
         val live = selectRecording(sampleRecordings(), TrackIdentity("The Eagles", "Take It Easy (Live)")) as RecordingSelection.Chosen
-        assertEquals("live", live.recordingId)
+        assertEquals("live", live.candidates.first().recordingId)
         val remix = selectRecording(sampleRecordings(), TrackIdentity("Eagles", "Take It Easy (Remix)")) as RecordingSelection.Chosen
-        assertEquals("remix", remix.recordingId)
+        assertEquals("remix", remix.candidates.first().recordingId)
         assertEquals(
             "version",
             (selectRecording(sampleRecordings(), TrackIdentity("Eagles", "Take It Easy (Instrumental)")) as RecordingSelection.Rejected).reason,
         )
         val plain = selectRecording(sampleRecordings(), TrackIdentity("Eagles", "Take It Easy")) as RecordingSelection.Chosen
-        assertEquals("studio", plain.recordingId)
+        assertEquals("studio", plain.candidates.first().recordingId)
+        assertTrue(plain.candidates.none { it.recordingId == "acoustic" || it.recordingId == "live" || it.recordingId == "remix" })
     }
 
     @Test
-    fun severalStudioRecordingsStayOnTheStationLogo() {
-        val extra = sampleRecordings() + recording(
-            "other-studio",
-            "Take It Easy",
-            releases = listOf(release("rel-other", "Another Compilation", "Official", listOf("Compilation"))),
+    fun aCollaborationOrAliasMatchesAndSeveralRecordingsStayEligible() {
+        val group = CatalogRecording(
+            id = "feuer-studio",
+            title = "Feuer",
+            disambiguation = "",
+            artist = "Ostbahn-Kurti & die Chefpartie",
+            video = false,
+            releases = listOf(release("rel-feuer", "Ostbahn-Kurti & Die Chefpartie", "Official", emptyList())),
+            creditedNames = listOf("Ostbahn Kurti & Die Chefpartie", "Ostbahn-Kurti & die Chefpartie"),
         )
-        val decision = selectRecording(extra, TrackIdentity("Eagles", "Take It Easy")) as RecordingSelection.Rejected
-        assertEquals("ambiguous-recording", decision.reason)
+        val live = CatalogRecording(
+            id = "feuer-live",
+            title = "Feuer",
+            disambiguation = "",
+            artist = "Ostbahn Kurti & Die Chefpartie",
+            video = false,
+            releases = listOf(release("rel-live", "Live", "Official", listOf("Live"))),
+            creditedNames = listOf("Ostbahn Kurti & Die Chefpartie"),
+        )
+        val chosen = selectRecording(listOf(group, live), TrackIdentity("Ostbahn Kurti", "Feuer")) as RecordingSelection.Chosen
+        assertEquals("feuer-studio", chosen.candidates.first().recordingId)
+        assertEquals("collaboration", chosen.candidates.first().match)
+        val alias = group.copy(id = "alias-studio", artist = "Other Billing", creditedNames = listOf("Other Billing"), aliases = listOf("Ostbahn Kurti"))
+        val aliased = selectRecording(listOf(alias), TrackIdentity("Ostbahn Kurti", "Feuer")) as RecordingSelection.Chosen
+        assertEquals("alias", aliased.candidates.first().match)
+        val several = selectRecording(
+            sampleRecordings() + recording(
+                "other-studio",
+                "Take It Easy",
+                releases = listOf(release("rel-other", "Another Compilation", "Official", listOf("Compilation"))),
+            ),
+            TrackIdentity("Eagles", "Take It Easy"),
+        ) as RecordingSelection.Chosen
+        assertEquals(listOf("other-studio", "studio"), several.candidates.map { it.recordingId }.distinct())
+        assertEquals("exact", several.candidates.first().match)
+    }
+
+    @Test
+    fun conflictingArtistsAndVersionsAreNotSelected() {
+        val eagles = selectRecording(sampleRecordings(), TrackIdentity("Eagles", "Take It Easy")) as RecordingSelection.Chosen
+        assertTrue(eagles.candidates.none { it.recordingId == "other-artist" || it.recordingId == "live" })
         assertEquals("no-match", (selectRecording(sampleRecordings(), TrackIdentity("Bee Gees", "Take It Easy")) as RecordingSelection.Rejected).reason)
         assertEquals(
             "no-match",
@@ -102,22 +136,31 @@ class AlbumArtworkTest {
         assertEquals(first.recordingId, again.recordingId)
         assertEquals(2, calls.get())
         var coverCalls = 0
+        var searches = 0
+        var now = 0L
         val missed = AlbumCatalog(
             fetch = { url, _, _ ->
                 if (url.contains("coverartarchive.org")) {
                     coverCalls++
+                } else {
+                    searches++
                 }
-                LogoFetch(503, "", ByteArray(0), url, true, "")
+                LogoFetch(503, "", ByteArray(0), url, true, "", 1_000)
             },
             cache = MemoryCatalogCache(),
             pause = {},
+            clock = { now },
         )
         val rejected = missed.resolve(TrackIdentity("Eagles", "Take It Easy"), { false }, null) as CatalogDecision.Rejected
         assertEquals("throttled", rejected.reason)
         assertEquals(0, coverCalls)
-        val repeated = missed.resolve(TrackIdentity("Eagles", "Take It Easy"), { false }, null) as CatalogDecision.Rejected
-        assertEquals("throttled", repeated.reason)
-        assertEquals(0, coverCalls)
+        val duringCooldown = missed.resolve(TrackIdentity("Eagles", "Take It Easy"), { false }, null) as CatalogDecision.Rejected
+        assertEquals("throttled", duringCooldown.reason)
+        val searchesDuringCooldown = searches
+        now += 60_000
+        val afterCooldown = missed.resolve(TrackIdentity("Eagles", "Take It Easy"), { false }, null) as CatalogDecision.Rejected
+        assertEquals("throttled", afterCooldown.reason)
+        assertTrue(searches > searchesDuringCooldown)
     }
 
     @Test
@@ -149,42 +192,41 @@ class AlbumArtworkTest {
         val catalog = AlbumCatalog(
             fetch = { url, cancelled, slot ->
                 val json = url.contains("musicbrainz.org")
-                httpFetch(
+                val fetched = httpFetch(
                     url,
                     cancelled,
                     slot,
                     accept = if (json) "application/json" else "image/*,*/*;q=0.1",
                     userAgent = CATALOG_USER_AGENT,
                 )
+                if (fetched.status !in 200..299) {
+                    println("live-art fetch status=${fetched.status} error=${fetched.error} retryMs=${fetched.retryAfterMs}")
+                }
+                fetched
             },
             cache = MemoryCatalogCache(),
             pause = { Thread.sleep(it) },
         )
-        val eagles = catalog.resolve(TrackIdentity("Eagles", "Take It Easy"), { false }, null)
-        when (eagles) {
-            is CatalogDecision.Matched -> println(
-                "live-art example=eagles decision=matched recording=${eagles.recordingId} " +
-                    "title=${eagles.recordingTitle} release=${eagles.releaseId} releaseTitle=${eagles.releaseTitle} " +
-                    "bytes=${eagles.bytes.size} decoded=${decodeStationLogo(eagles.bytes, "catalog") != null}",
-            )
-            is CatalogDecision.Rejected -> println("live-art example=eagles decision=${eagles.reason}")
+        listOf(
+            "feuer" to TrackIdentity("Ostbahn Kurti", "Feuer"),
+            "drag" to TrackIdentity("One Direction", "Drag Me Down"),
+            "eagles" to TrackIdentity("Eagles", "Take It Easy"),
+        ).forEach { (name, identity) ->
+            val decision = catalog.resolve(identity, { false }, null)
+            when (decision) {
+                is CatalogDecision.Matched -> {
+                    val decoded = decodeStationLogo(decision.bytes, "catalog")
+                    println(
+                        "live-art example=$name decision=matched match=${decision.match} " +
+                            "recording=${decision.recordingId} title=${decision.recordingTitle} " +
+                            "release=${decision.releaseId} releaseTitle=${decision.releaseTitle} " +
+                            "bytes=${decision.bytes.size} decoded=${decoded != null} width=${decoded?.width ?: 0}",
+                    )
+                    assertTrue(decoded != null && decoded.width > 0)
+                }
+                is CatalogDecision.Rejected -> println("live-art example=$name decision=${decision.reason}")
+            }
         }
-        val archive = httpFetch(
-            "https://coverartarchive.org/release/76df3287-6cda-33eb-8e9a-044b5e15ffdd/front-250",
-            { false },
-            null,
-            accept = "image/*,*/*;q=0.1",
-            userAgent = CATALOG_USER_AGENT,
-        )
-        val image = logoImageBytes(archive)
-        val decoded = image?.let { decodeStationLogo(it, "catalog") }
-        println(
-            "live-art example=archive-front release=76df3287-6cda-33eb-8e9a-044b5e15ffdd " +
-                "status=${archive.status} error=${archive.error} bytes=${image?.size ?: 0} decoded=${decoded != null} " +
-                "width=${decoded?.width ?: 0}",
-        )
-        assertTrue(eagles is CatalogDecision.Matched || eagles is CatalogDecision.Rejected)
-        assertTrue(decoded != null && decoded.width > 0)
     }
 }
 

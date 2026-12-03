@@ -28,6 +28,7 @@ internal class LogoFetch(
     val finalUrl: String,
     val transient: Boolean,
     val error: String,
+    val retryAfterMs: Long = 0,
 )
 
 internal interface LogoCache {
@@ -241,7 +242,7 @@ internal fun httpFetch(
             val type = connection.contentType?.substringBefore(';')?.trim()?.lowercase().orEmpty()
             if (status !in 200..299) {
                 val transient = status == 408 || status == 429 || status in 500..599
-                return LogoFetch(status, type, ByteArray(0), current, transient, "")
+                return LogoFetch(status, type, ByteArray(0), current, transient, "", retryAfterMillis(connection))
             }
             val stream = connection.inputStream
             val bytes = stream.use { input ->
@@ -532,6 +533,15 @@ private fun manifestIcons(
         rank to absolute
     }.sortedBy { it.first }.map { it.second }.distinct().toList()
     return ranked
+}
+
+private fun retryAfterMillis(connection: HttpURLConnection): Long {
+    val raw = connection.getHeaderField("Retry-After")?.trim().orEmpty()
+    val seconds = raw.toLongOrNull() ?: return 0L
+    if (seconds <= 0L) {
+        return 0L
+    }
+    return seconds.coerceAtMost(120) * 1_000L
 }
 
 private fun absoluteHttp(base: URI, href: String): String? {

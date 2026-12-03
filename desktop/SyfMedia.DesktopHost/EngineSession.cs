@@ -14,7 +14,7 @@ namespace SyfMedia.DesktopHost;
 /// </summary>
 internal sealed class EngineSession : IDisposable
 {
-    private static readonly TimeSpan StartupTimeout = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan StartupTimeout = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan StopGracePeriod = TimeSpan.FromSeconds(3);
     private static readonly Encoding Utf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
     private static readonly Regex ReadyLine = new(
@@ -29,6 +29,7 @@ internal sealed class EngineSession : IDisposable
     private readonly TaskCompletionSource<bool> _listening = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly object _gate = new();
 
+    private Action<string, long?, int?>? _reportStage;
     private PendingRequest? _pending;
     private Task? _stopTask;
     private bool _acceptUnexpectedExit;
@@ -49,7 +50,7 @@ internal sealed class EngineSession : IDisposable
     /// <summary>Online radio Back asks the host to hide the surface and show Source.</summary>
     public event Action? HideRequested;
 
-    public event Action<int>? ExitedUnexpectedly;
+    public event Action<int?>? ExitedUnexpectedly;
 
     public IntPtr ChildHandle { get; private set; }
 
@@ -62,8 +63,9 @@ internal sealed class EngineSession : IDisposable
         return new EngineSession(settings, attemptId, job, warning);
     }
 
-    public async Task StartAsync(CancellationToken cancellationToken)
+    public async Task StartAsync(CancellationToken cancellationToken, Action<string, long?, int?>? reportStage)
     {
+        _reportStage = reportStage;
         if (_jobWarning is not null)
         {
             HostTrace.Event("host", "process job was not created: " + _jobWarning);
@@ -134,6 +136,7 @@ internal sealed class EngineSession : IDisposable
         _process.Exited += OnProcessExited;
 
         HostTrace.Event("host", $"starting {_settings.AppletMainClass} jars={jars.Length} java={javaExecutable}");
+        ReportStage("launching-java", null, null);
 
         try
         {
@@ -151,6 +154,8 @@ internal sealed class EngineSession : IDisposable
         _process.StandardInput.NewLine = "\n";
         _process.StandardInput.AutoFlush = true;
         HostTrace.Event("host", $"process started pid={ProcessId}");
+        var handshakeDeadline = Stopwatch.GetTimestamp() + StopwatchTicks(StartupTimeout);
+        ReportStage("java-started", handshakeDeadline, null);
 
         if (_job is not null)
         {
@@ -168,33 +173,67 @@ internal sealed class EngineSession : IDisposable
         _ = ObserveReaderAsync(ReadStderrAsync(), "stderr");
 
         var exitTask = WaitForExitSafeAsync();
-        var completed = await Task.WhenAny(_listening.Task, exitTask, Task.Delay(StartupTimeout, cancellationToken));
-        if (completed == _listening.Task && _listening.Task.IsCompletedSuccessfully)
+        using var timeoutSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var remaining = RemainingUntil(handshakeDeadline);
+        var delay = remaining <= TimeSpan.Zero
+            ? Task.CompletedTask
+            : Task.Delay(remaining, timeoutSource.Token);
+        await Task.WhenAny(_listening.Task, exitTask, delay);
+        timeoutSource.Cancel();
+        ObserveDelay(delay);
+        if (cancellationToken.IsCancellationRequested)
+        {
+            ReportStage("startup-cancelled", null, null);
+            await StopAsync("startup cancelled");
+            throw new EngineStartException("Startup cancelled.", StartupFailureKind.Cancelled);
+        }
+
+        if (_listening.Task.IsCompletedSuccessfully)
         {
             _acceptUnexpectedExit = true;
+            ReportStage("protocol-ready", null, null);
             HostTrace.Event("host", $"handshake listening accepted pid={ProcessId}");
             return;
         }
 
-        if (cancellationToken.IsCancellationRequested)
+        if (TrySnapshotExit(out var exitCode))
         {
-            await StopAsync("startup cancelled");
-            throw new EngineStartException("Kotlin session startup was cancelled.");
+            ReportStage("startup-exited", null, exitCode);
+            var codeText = exitCode is int code ? code.ToString(CultureInfo.InvariantCulture) : "unavailable";
+            HostTrace.Event("host", "exited before handshake code=" + codeText);
+            await StopAsync("exited before handshake");
+            var detail = exitCode is int observed
+                ? $"Applet exited during startup with code {observed.ToString(CultureInfo.InvariantCulture)}."
+                : "Applet exited during startup. Exit code unavailable.";
+            throw new EngineStartException(detail, StartupFailureKind.Exited);
         }
 
-        var exitCode = SafeExitCode();
-        var outcome = _process.HasExited
-            ? $"exited before handshake code={exitCode}"
-            : "handshake timeout";
-        HostTrace.Event("host", outcome);
-        await StopAsync(outcome);
-        var detail = _process.HasExited
-            ? $"Kotlin session exited during startup with code {exitCode}."
-            : "Kotlin session did not report that it was listening.";
-        throw new EngineStartException(detail);
+        ReportStage("startup-timeout", null, null);
+        HostTrace.Event("host", "handshake timeout");
+        await StopAsync("handshake timeout");
+        throw new EngineStartException("Player startup timed out.", StartupFailureKind.TimedOut);
     }
 
-    public async Task<string> SendAsync(string line, string id, TimeSpan timeout, CancellationToken cancellationToken)
+    private static void ObserveDelay(Task delay)
+    {
+        if (delay.IsCompletedSuccessfully)
+        {
+            return;
+        }
+
+        _ = delay.ContinueWith(
+            static task => _ = task.Exception,
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+    }
+
+    public async Task<string> SendAsync(
+        string line,
+        string id,
+        TimeSpan timeout,
+        CancellationToken cancellationToken,
+        Action<long>? onDeadline = null)
     {
         var pending = new PendingRequest(id);
         lock (_gate)
@@ -206,7 +245,7 @@ internal sealed class EngineSession : IDisposable
 
             if (_process.HasExited)
             {
-                throw new IOException($"Kotlin session has exited with code {SafeExitCode()}.");
+                throw new IOException("Kotlin session has exited with code " + ExitCodeText() + ".");
             }
 
             _pending = pending;
@@ -223,17 +262,55 @@ internal sealed class EngineSession : IDisposable
             throw;
         }
 
+        var deadline = Stopwatch.GetTimestamp() + StopwatchTicks(timeout);
+        onDeadline?.Invoke(deadline);
         using var timeoutSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeoutSource.CancelAfter(timeout);
+        var remaining = RemainingUntil(deadline);
+        if (remaining <= TimeSpan.Zero)
+        {
+            timeoutSource.Cancel();
+        }
+        else
+        {
+            timeoutSource.CancelAfter(remaining);
+        }
+
         try
         {
             return await pending.Completion.Task.WaitAsync(timeoutSource.Token);
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException)
         {
             ClearPending(pending);
-            throw new TimeoutException($"No response for id {id} within {timeout.TotalSeconds:0} seconds.");
+            if (!cancellationToken.IsCancellationRequested)
+            {
+                throw new TimeoutException($"No response for id {id} within {timeout.TotalSeconds:0} seconds.");
+            }
+
+            throw;
         }
+    }
+
+    private static long StopwatchTicks(TimeSpan duration)
+    {
+        return (long)(duration.TotalSeconds * Stopwatch.Frequency);
+    }
+
+    private static TimeSpan RemainingUntil(long deadline)
+    {
+        var remaining = deadline - Stopwatch.GetTimestamp();
+        if (remaining <= 0)
+        {
+            return TimeSpan.Zero;
+        }
+
+        var milliseconds = Math.Ceiling(remaining * 1000d / Stopwatch.Frequency);
+        if (milliseconds >= int.MaxValue)
+        {
+            return TimeSpan.FromMilliseconds(int.MaxValue);
+        }
+
+        return TimeSpan.FromMilliseconds(milliseconds);
     }
 
     public Task StopAsync(string reason)
@@ -278,7 +355,7 @@ internal sealed class EngineSession : IDisposable
         HostTrace.Event("host", $"stop begin reason={reason} hasExited={_process.HasExited}");
         if (_process.HasExited)
         {
-            HostTrace.Event("host", $"stop already exited code={SafeExitCode()}");
+            HostTrace.Event("host", "stop already exited code=" + ExitCodeText());
             return;
         }
 
@@ -296,7 +373,7 @@ internal sealed class EngineSession : IDisposable
         try
         {
             await _process.WaitForExitAsync(grace.Token);
-            HostTrace.Event("host", $"exited after stdin close code={_process.ExitCode}");
+            HostTrace.Event("host", "exited after stdin close code=" + ExitCodeText());
             return;
         }
         catch (OperationCanceledException)
@@ -319,7 +396,7 @@ internal sealed class EngineSession : IDisposable
         try
         {
             await _process.WaitForExitAsync();
-            HostTrace.Event("host", $"terminated code={SafeExitCode()}");
+            HostTrace.Event("host", "terminated code=" + ExitCodeText());
         }
         catch (Exception ex)
         {
@@ -384,6 +461,15 @@ internal sealed class EngineSession : IDisposable
             }
 
             HostTrace.AcceptKotlinLine(line);
+            if (line.StartsWith("applet-desktop: progress stage=", StringComparison.Ordinal))
+            {
+                var stage = line["applet-desktop: progress stage=".Length..].Trim();
+                if (stage is "main-entered" or "runtime-configured" or "native-initializing" or "native-ready")
+                {
+                    ReportStage(stage, null, null);
+                }
+            }
+
             if (line.Contains("applet-desktop: listening", StringComparison.Ordinal))
             {
                 _listening.TrySetResult(true);
@@ -417,28 +503,67 @@ internal sealed class EngineSession : IDisposable
 
     private void OnProcessExited(object? sender, EventArgs e)
     {
-        var code = SafeExitCode();
-        HostTrace.Event("host", $"Exited event code={code} acceptUnexpected={_acceptUnexpectedExit}");
+        var code = TryExitCode();
+        HostTrace.Event("host", "Exited event code=" + ExitCodeText(code) + " acceptUnexpected=" + _acceptUnexpectedExit);
         if (!_acceptUnexpectedExit)
         {
             return;
         }
 
         _acceptUnexpectedExit = false;
-        FailPending(new IOException($"Kotlin session exited with code {code}."));
+        FailPending(new IOException("Kotlin session exited with code " + ExitCodeText(code) + "."));
         ExitedUnexpectedly?.Invoke(code);
     }
 
-    private int SafeExitCode()
+    private void ReportStage(string stage, long? deadline, int? exitCode)
     {
+        _reportStage?.Invoke(stage, deadline, exitCode);
+    }
+
+    private bool TrySnapshotExit(out int? exitCode)
+    {
+        exitCode = null;
         try
         {
-            return _process.HasExited ? _process.ExitCode : int.MinValue;
+            if (!_process.HasExited)
+            {
+                return false;
+            }
+
+            exitCode = NormalizeExitCode(_process.ExitCode);
+            return true;
         }
         catch (InvalidOperationException)
         {
-            return int.MinValue;
+            return false;
         }
+    }
+
+    private string ExitCodeText()
+    {
+        return ExitCodeText(TryExitCode());
+    }
+
+    private int? TryExitCode()
+    {
+        try
+        {
+            return _process.HasExited ? NormalizeExitCode(_process.ExitCode) : null;
+        }
+        catch (InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
+    private static string ExitCodeText(int? code)
+    {
+        return code is int value ? value.ToString(CultureInfo.InvariantCulture) : "unavailable";
+    }
+
+    private static int? NormalizeExitCode(int code)
+    {
+        return code == int.MinValue ? null : code;
     }
 
     private void CompletePendingIfMatch(string line)
@@ -508,13 +633,25 @@ internal sealed class EngineSession : IDisposable
     }
 }
 
+internal enum StartupFailureKind
+{
+    Other,
+    TimedOut,
+    Cancelled,
+    Exited,
+}
+
 internal sealed class EngineStartException : Exception
 {
-    public EngineStartException(string message) : base(message)
+    public EngineStartException(string message, StartupFailureKind kind = StartupFailureKind.Other) : base(message)
     {
+        Kind = kind;
     }
 
     public EngineStartException(string message, Exception innerException) : base(message, innerException)
     {
+        Kind = StartupFailureKind.Other;
     }
+
+    public StartupFailureKind Kind { get; }
 }

@@ -47,6 +47,7 @@ internal object DesktopRuntime {
         System.setProperty("sun.awt.noerasebackground", "true")
         System.setProperty("skiko.renderApi", "SOFTWARE")
         DesktopTrace.event("runtime properties set")
+        DesktopTrace.progress("runtime-configured")
 
         val reader = System.`in`.bufferedReader(StandardCharsets.UTF_8)
         DesktopTrace.event("protocol listening")

@@ -16,12 +16,44 @@ internal static class HostTrace
 
     private static readonly object Gate = new();
     private static readonly Encoding Utf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+    private static readonly List<string> Backlog = new();
     private static Stopwatch _clock = Stopwatch.StartNew();
     private static int _attempt;
+    private static Action<string>? _lineReady;
     private static readonly string LogPath = CreateLogPath();
     private static readonly StreamWriter LogWriter = OpenLog();
 
-    public static event Action<string>? LineReady;
+    public static event Action<string>? LineReady
+    {
+        add
+        {
+            string[] replay;
+            lock (Gate)
+            {
+                _lineReady += value;
+                replay = Backlog.ToArray();
+                Backlog.Clear();
+            }
+
+            if (value is null)
+            {
+                return;
+            }
+
+            foreach (var line in replay)
+            {
+                value(line);
+            }
+        }
+
+        remove
+        {
+            lock (Gate)
+            {
+                _lineReady -= value;
+            }
+        }
+    }
 
     public static int Attempt => _attempt;
 
@@ -70,6 +102,7 @@ internal static class HostTrace
 
     private static void WriteShared(string line, bool outputDebugString)
     {
+        Action<string>? ready;
         lock (Gate)
         {
             try
@@ -80,9 +113,20 @@ internal static class HostTrace
             catch (IOException)
             {
             }
+
+            ready = _lineReady;
+            if (ready is null)
+            {
+                if (Backlog.Count == 400)
+                {
+                    Backlog.RemoveAt(0);
+                }
+
+                Backlog.Add(line);
+            }
         }
 
-        LineReady?.Invoke(line);
+        ready?.Invoke(line);
         if (outputDebugString)
         {
             OutputDebugString(line);

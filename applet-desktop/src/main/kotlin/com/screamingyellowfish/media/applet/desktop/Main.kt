@@ -19,6 +19,7 @@ fun main(args: Array<String>) {
     val attempt = parseLongArg(args, "--attempt")?.toInt() ?: 0
     val hosted = args.contains("--session") || args.contains("--host")
     if (hosted) {
+        DesktopTrace.progress("main-entered")
         DesktopTrace.start(session, attempt)
         DesktopTrace.event(
             "main after DesktopTrace.start",

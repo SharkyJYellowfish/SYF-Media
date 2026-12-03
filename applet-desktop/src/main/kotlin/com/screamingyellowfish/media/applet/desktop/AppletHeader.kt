@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.runtime.remember
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -57,11 +58,10 @@ import androidx.compose.ui.unit.sp
  *
  * Variants are not one layout.
  * - [HeaderKind.StationList]: Belgium List. Unchanged by the later mockups.
- * - [HeaderKind.OnlineMenu]: web-radio-screen.png. Bordered return arrow,
- *   globe/radio-wave and Source, one-line “Online radio”, gear. Source and
- *   gear are not focusable and have no click.
- * - [HeaderKind.Countries]: select-coutries-screen.png. Same back and Source
- *   display, one-line title, no gear.
+ * - [HeaderKind.OnlineMenu]: bordered return arrow, radio mast and Source,
+ *   Radio/Online title, gear. Source and the gear have no click.
+ * - [HeaderKind.Countries]: back cell, search/list mark, Radio/Countries title,
+ *   and a gear with no command. This variant is not used by other screens.
  * - [HeaderKind.Titled]: notices. Return arrow and title. The station-playing
  *   screen uses [NowPlayingHeader] and does not use this header.
  *
@@ -77,8 +77,6 @@ private val MockBackWidth = 60.dp
 private val MockSourceWidth = 110.dp
 private val MockGearWidth = 67.dp
 private val MockInk = Color.White
-private val MockTitleSize = 17.sp
-private val MockSourceSize = 11.sp
 private val MockGearSize = 16.dp
 
 internal object HeaderMetrics {
@@ -176,8 +174,12 @@ internal fun AppletHeader(
     onBack: () -> Unit,
     kind: HeaderKind = HeaderKind.Titled,
 ) {
-    if (kind == HeaderKind.OnlineMenu || kind == HeaderKind.Countries) {
-        MockupHeader(title, onBack = onBack)
+    if (kind == HeaderKind.OnlineMenu) {
+        MockupHeader(onBack)
+        return
+    }
+    if (kind == HeaderKind.Countries) {
+        CountriesHeader(onBack)
         return
     }
     Row(
@@ -232,16 +234,89 @@ internal fun AppletHeader(
 }
 
 /**
- * Online radio menu and Countries header from the owner’s mockups.
- * Back is the only control. Source and the gear are display marks.
- * Countries includes a gear; that mark has no command.
+ * Countries header on the shared 591×52 band. Back keeps the established
+ * 74 dp cell and its pressed state. The search/list mark and the gear are
+ * visible only; neither opens a screen.
+ */
+@Composable
+private fun CountriesHeader(onBack: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .offset(HeaderMetrics.OriginX, HeaderMetrics.OriginY)
+            .size(HeaderMetrics.Width, HeaderMetrics.Height),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        BackCell(onBack)
+        Divider()
+        Box(
+            modifier = Modifier.width(HeaderMetrics.GearCellWidth).fillMaxHeight(),
+            contentAlignment = Alignment.Center,
+        ) {
+            SearchListMark()
+        }
+        Divider()
+        Column(Modifier.padding(start = HeaderMetrics.TitleInset)) {
+            Text("Radio", style = headerText(HeaderMetrics.EyebrowSize, HeaderGold), maxLines = 1)
+            Text("Countries", style = headerText(HeaderMetrics.TitleSize, HeaderInk), maxLines = 1)
+        }
+        Box(Modifier.weight(1f))
+        Divider()
+        Box(
+            modifier = Modifier.width(HeaderMetrics.GearCellWidth).fillMaxHeight(),
+            contentAlignment = Alignment.Center,
+        ) {
+            GearMark()
+        }
+    }
+    Box(
+        Modifier
+            .offset(HeaderMetrics.OriginX, HeaderMetrics.RuleY)
+            .size(HeaderMetrics.Width, 1.dp)
+            .background(HeaderRule),
+    )
+}
+
+/**
+ * Magnifying glass with three list strokes at its lower right.
+ * The glass is mirrored left-to-right about its own vertical center;
+ * the strokes stay on their original coordinates. No search command.
+ */
+@Composable
+private fun SearchListMark() {
+    Canvas(Modifier.size(24.dp, 16.dp)) {
+        val stroke = Stroke(width = 1.35.dp.toPx(), cap = StrokeCap.Round)
+        val radius = size.height * 0.30f
+        val center = Offset(radius + 0.5.dp.toPx(), radius + 0.5.dp.toPx())
+        val handleStart = Offset(center.x + radius * 0.62f, center.y + radius * 0.62f)
+        val handleEnd = Offset(center.x + radius * 1.45f, center.y + radius * 1.45f)
+        val axis = ((center.x - radius) + handleEnd.x) / 2f
+        fun mirror(point: Offset) = Offset(axis * 2f - point.x, point.y)
+        val glass = mirror(center)
+        drawCircle(HeaderInk, radius, glass, style = stroke)
+        drawLine(HeaderInk, mirror(handleStart), mirror(handleEnd), stroke.width, StrokeCap.Round)
+        val left = center.x + radius * 1.7f
+        val right = size.width
+        val first = center.y + radius * 0.15f
+        val gap = 3.1.dp.toPx()
+        repeat(3) { index ->
+            val y = first + index * gap
+            drawLine(HeaderInk, Offset(left, y), Offset(right, y), stroke.width, StrokeCap.Round)
+        }
+    }
+}
+
+/**
+ * Web Radio menu header. The bordered return arrow keeps its pressed state
+ * and is the only control. Source and the gear are display marks.
+ * Radio/Online uses the Countries title sizes, and the section rules match
+ * that header.
  *
  * Arrow ink from web-radio-source-title-bar-source-of-truth.png (header 63 px):
  * shaft y=22 x=26..57, head y=20..24, drop to y=35, stub x=43..57.
  * Scaled by 52/63 into this 60×52 cell. The path is not stretched to the cell.
  */
 @Composable
-private fun MockupHeader(title: String, onBack: () -> Unit) {
+private fun MockupHeader(onBack: () -> Unit) {
     Row(
         modifier = Modifier
             .offset(HeaderMetrics.OriginX, HeaderMetrics.OriginY)
@@ -265,39 +340,23 @@ private fun MockupHeader(title: String, onBack: () -> Unit) {
         Row(
             modifier = Modifier
                 .width(MockSourceWidth)
-                .fillMaxHeight()
-                .padding(start = 8.dp),
+                .fillMaxHeight(),
+            horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            BrowseIcons.Mark("globe-radio", MockInk, Modifier.size(16.dp), 16.dp)
+            RadioMast()
             Text(
                 text = "Source",
-                style = headerText(MockSourceSize, MockInk),
-                modifier = Modifier.padding(start = 6.dp),
+                style = headerText(HeaderMetrics.TitleSize, MockInk),
+                modifier = Modifier.padding(start = 8.dp),
                 maxLines = 1,
+                softWrap = false,
             )
         }
-        Box(
-            Modifier
-                .width(1.dp)
-                .fillMaxHeight()
-                .background(MockRule),
-        )
-        Text(
-            text = title,
-            style = headerText(MockTitleSize, MockInk),
-            modifier = Modifier
-                .weight(1f)
-                .padding(start = 10.dp),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Box(
-            Modifier
-                .width(1.dp)
-                .fillMaxHeight()
-                .background(MockRule),
-        )
+        Divider()
+        RadioOnlineTitle()
+        Box(Modifier.weight(1f))
+        Divider()
         Box(
             modifier = Modifier
                 .width(MockGearWidth)
@@ -311,8 +370,60 @@ private fun MockupHeader(title: String, onBack: () -> Unit) {
         Modifier
             .offset(HeaderMetrics.OriginX, HeaderMetrics.RuleY)
             .size(HeaderMetrics.Width, 1.dp)
-            .background(MockRule),
+            .background(HeaderRule),
     )
+}
+
+/**
+ * Broadcast mast for the Web Radio Source cell. The hub sits in the upper
+ * middle, the mast widens toward its base, and the arcs bracket the hub.
+ * Canvas is 26×28 dp. No click.
+ */
+@Composable
+private fun RadioMast() {
+    Canvas(Modifier.size(26.dp, 28.dp)) {
+        val stroke = Stroke(width = 1.35.dp.toPx(), cap = StrokeCap.Round)
+        val cx = size.width / 2f
+        val hubRadius = 2.5.dp.toPx()
+        val hub = Offset(cx, 8.5.dp.toPx())
+        drawCircle(Color.White, hubRadius, hub, style = stroke)
+        val mastTop = hub.y + hubRadius + 0.6.dp.toPx()
+        val mastBottom = size.height - 0.8.dp.toPx()
+        val topHalf = 0.55.dp.toPx()
+        val bottomHalf = 2.3.dp.toPx()
+        val mast = Path().apply {
+            moveTo(cx - topHalf, mastTop)
+            lineTo(cx - bottomHalf, mastBottom)
+            lineTo(cx + bottomHalf, mastBottom)
+            lineTo(cx + topHalf, mastTop)
+            close()
+        }
+        drawPath(mast, Color.White)
+        fun arcs(radius: Float) {
+            val box = radius * 2f
+            val origin = Offset(hub.x - radius, hub.y - radius)
+            drawArc(
+                color = Color.White,
+                startAngle = 130f,
+                sweepAngle = 100f,
+                useCenter = false,
+                topLeft = origin,
+                size = Size(box, box),
+                style = stroke,
+            )
+            drawArc(
+                color = Color.White,
+                startAngle = -50f,
+                sweepAngle = 100f,
+                useCenter = false,
+                topLeft = origin,
+                size = Size(box, box),
+                style = stroke,
+            )
+        }
+        arcs(5.6.dp.toPx())
+        arcs(8.6.dp.toPx())
+    }
 }
 
 @Composable

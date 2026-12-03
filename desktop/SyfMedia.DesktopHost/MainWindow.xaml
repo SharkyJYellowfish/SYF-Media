@@ -263,9 +263,9 @@
                                 </DataTemplate>
                             </ItemsControl.ItemTemplate>
                         </ItemsControl>
-                        <!-- Opening header from wpf-host-opening-screen.png. x=32 y=22, 591×52.
-                             Sections: back 60, source 110, title, gear 67. Back closes the window.
-                             Source and the gear are display-only. -->
+                        <!-- Opening header. x=32 y=22, 591×52. Back 60, title, gear 67.
+                             Back closes the window. The gear has no command.
+                             Radio/Source uses the Countries title sizes: gold 12, white 16, inset 11. -->
                         <Grid Width="591"
                               Height="52"
                               Margin="32,22,0,0"
@@ -274,7 +274,6 @@
                               Background="#000000">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="60"/>
-                                <ColumnDefinition Width="110"/>
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="67"/>
                             </Grid.ColumnDefinitions>
@@ -283,7 +282,7 @@
                                     Click="CloseApplication">
                                 <Button.Template>
                                     <ControlTemplate TargetType="Button">
-                                        <Border BorderBrush="#3A3A3A" BorderThickness="1" Background="#000000">
+                                        <Border BorderBrush="#3A3A3A" BorderThickness="0,0,1,0" Background="#000000">
                                             <!-- Ink from the 63 px source-of-truth header, scaled into this 52 px cell. Not stretched. -->
                                             <Path HorizontalAlignment="Left"
                                                   VerticalAlignment="Top"
@@ -300,57 +299,33 @@
                                 </Button.Template>
                             </Button>
                             <StackPanel Grid.Column="1"
-                                        Orientation="Horizontal"
                                         VerticalAlignment="Center"
-                                        Margin="8,0,0,0"
-                                        IsHitTestVisible="False"
-                                        Focusable="False">
-                                <!-- Ball, stem, and two side curves. Not the browse-tile antenna. -->
-                                <Canvas Width="24" Height="16" VerticalAlignment="Center">
-                                    <Ellipse Canvas.Left="10.2" Canvas.Top="0" Width="3.6" Height="3.6"
-                                             Stroke="#FFFFFF" StrokeThickness="1.05"/>
-                                    <Line X1="12" Y1="5.4" X2="12" Y2="15.5"
-                                          Stroke="#FFFFFF" StrokeThickness="1.15"
-                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
-                                    <Path Fill="Transparent" Stroke="#FFFFFF" StrokeThickness="1.15"
-                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round"
-                                          Data="M 7.6,5.2 Q 3.4,8.4 7.6,12.2"/>
-                                    <Path Fill="Transparent" Stroke="#FFFFFF" StrokeThickness="1.15"
-                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round"
-                                          Data="M 16.4,5.2 Q 20.6,8.4 16.4,12.2"/>
-                                </Canvas>
-                                <TextBlock Margin="6,0,0,0"
-                                           VerticalAlignment="Center"
-                                           FontSize="11"
-                                           FontWeight="Normal"
-                                           Foreground="#FFFFFF"
+                                        Margin="11,0,0,0"
+                                        IsHitTestVisible="False">
+                                <TextBlock FontSize="12"
+                                           LineHeight="12"
+                                           LineStackingStrategy="BlockLineHeight"
+                                           Foreground="#D9C03B"
+                                           Text="Radio"/>
+                                <TextBlock FontSize="16"
+                                           LineHeight="16"
+                                           LineStackingStrategy="BlockLineHeight"
+                                           Foreground="#F3F3F3"
                                            Text="Source"/>
                             </StackPanel>
-                            <Border Grid.Column="2" BorderBrush="#3A3A3A" BorderThickness="1,0,0,0">
-                                <TextBlock Margin="10,0,0,0"
-                                           VerticalAlignment="Center"
-                                           FontSize="17"
-                                           FontWeight="Normal"
-                                           Foreground="#FFFFFF"
-                                           Text="Online radio"/>
-                            </Border>
-                            <Border Grid.Column="3"
+                            <Border Grid.Column="2"
                                     BorderBrush="#3A3A3A"
                                     BorderThickness="1,0,0,0"
                                     IsHitTestVisible="False"
                                     Focusable="False">
-                                <Canvas Width="16" Height="16" HorizontalAlignment="Center" VerticalAlignment="Center">
-                                    <Ellipse Canvas.Left="2.6" Canvas.Top="2.6" Width="10.8" Height="10.8" Stroke="#FFFFFF" StrokeThickness="1.15"/>
-                                    <Ellipse Canvas.Left="6.5" Canvas.Top="6.5" Width="3.0" Height="3.0" Stroke="#FFFFFF" StrokeThickness="1.0"/>
-                                    <Line X1="8" Y1="0.2" X2="8" Y2="2.5" Stroke="#FFFFFF" StrokeThickness="2.3" StrokeStartLineCap="Square" StrokeEndLineCap="Square"/>
-                                    <Line X1="8" Y1="13.5" X2="8" Y2="15.8" Stroke="#FFFFFF" StrokeThickness="2.3" StrokeStartLineCap="Square" StrokeEndLineCap="Square"/>
-                                    <Line X1="0.2" Y1="8" X2="2.5" Y2="8" Stroke="#FFFFFF" StrokeThickness="2.3" StrokeStartLineCap="Square" StrokeEndLineCap="Square"/>
-                                    <Line X1="13.5" Y1="8" X2="15.8" Y2="8" Stroke="#FFFFFF" StrokeThickness="2.3" StrokeStartLineCap="Square" StrokeEndLineCap="Square"/>
-                                    <Line X1="1.9" Y1="1.9" X2="3.5" Y2="3.5" Stroke="#FFFFFF" StrokeThickness="2.0" StrokeStartLineCap="Square" StrokeEndLineCap="Square"/>
-                                    <Line X1="12.5" Y1="12.5" X2="14.1" Y2="14.1" Stroke="#FFFFFF" StrokeThickness="2.0" StrokeStartLineCap="Square" StrokeEndLineCap="Square"/>
-                                    <Line X1="14.1" Y1="1.9" X2="12.5" Y2="3.5" Stroke="#FFFFFF" StrokeThickness="2.0" StrokeStartLineCap="Square" StrokeEndLineCap="Square"/>
-                                    <Line X1="3.5" Y1="12.5" X2="1.9" Y2="14.1" Stroke="#FFFFFF" StrokeThickness="2.0" StrokeStartLineCap="Square" StrokeEndLineCap="Square"/>
-                                </Canvas>
+                                <!-- Toothed ring and round opening. Not a character, sun, or asterisk. -->
+                                <Path Width="16"
+                                      Height="16"
+                                      HorizontalAlignment="Center"
+                                      VerticalAlignment="Center"
+                                      Fill="#FFFFFF"
+                                      Stretch="Fill"
+                                      Data="F0 M 7.2,3.1 L 6.8,0.7 L 9.2,0.7 L 8.8,3.1 L 10.9,4.0 L 12.3,2.0 L 14.0,3.6 L 12.0,5.1 L 12.9,7.2 L 15.3,6.8 L 15.3,9.2 L 12.9,8.8 L 12.0,10.9 L 14.0,12.4 L 12.3,14.0 L 10.9,12.0 L 8.8,12.9 L 9.2,15.3 L 6.8,15.3 L 7.2,12.9 L 5.1,12.0 L 3.6,14.0 L 2.0,12.4 L 4.0,10.9 L 3.1,8.8 L 0.7,9.2 L 0.7,6.8 L 3.1,7.2 L 4.0,5.1 L 2.0,3.6 L 3.6,2.0 L 5.1,4.0 Z M 8,5.9 A 2.1,2.1 0 1 0 8,10.1 A 2.1,2.1 0 1 0 8,5.9 Z"/>
                             </Border>
                         </Grid>
                         <!-- Divider sits on y=74, directly under the header. -->

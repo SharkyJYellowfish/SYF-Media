@@ -1,6 +1,14 @@
 package com.screamingyellowfish.media.applet.desktop
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.StartOffset
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -32,11 +40,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.screamingyellowfish.media.applet.desktop.playback.PlaybackStatus
 import com.screamingyellowfish.media.engine.AppScreen
 import com.screamingyellowfish.media.engine.MenuItem
 import com.screamingyellowfish.media.engine.Station
@@ -196,8 +208,17 @@ private fun StationDirectory(screen: AppScreen.StationList, presenter: WebRadioP
                     }
                 }
             }
+            val playingId = if (presenter.playback.status is PlaybackStatus.Playing) {
+                presenter.playback.stationId
+            } else {
+                ""
+            }
             lazyItems(snapshot.stations, key = { it.uuid }) { station ->
-                StationRow(station, onClick = { presenter.select("station-" + station.uuid) })
+                StationRow(
+                    station,
+                    playing = station.uuid == playingId,
+                    onClick = { presenter.select("station-" + station.uuid) },
+                )
             }
             if (snapshot.stations.isNotEmpty()) {
                 item {
@@ -218,9 +239,9 @@ private fun StationDetails(screen: AppScreen.StationDetail, presenter: WebRadioP
 }
 
 @Composable
-private fun StationRow(station: Station, onClick: () -> Unit) {
+private fun StationRow(station: Station, playing: Boolean, onClick: () -> Unit) {
     val secondary = stationSecondary(station)
-    Column(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
             .height(48.dp)
@@ -228,24 +249,93 @@ private fun StationRow(station: Station, onClick: () -> Unit) {
             .border(BorderStroke(1.dp, TileBorder))
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 4.dp),
-        verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            text = station.name,
-            color = TextPrimary,
-            fontSize = 15.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        if (secondary.isNotEmpty()) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
+        ) {
             Text(
-                text = secondary,
-                color = TextMuted,
-                fontSize = 12.sp,
+                text = station.name,
+                color = TextPrimary,
+                fontSize = 15.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (secondary.isNotEmpty()) {
+                Text(
+                    text = secondary,
+                    color = TextMuted,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
+        PlaybackIndicator(playing, Modifier.padding(start = 8.dp).size(18.dp, 14.dp))
+    }
+}
+
+/**
+ * Fixed 18×14 slot. Playing draws five bars from one baseline; any other
+ * state draws a play triangle. The equalizer clock ends when this leaves
+ * composition or [playing] becomes false.
+ */
+@Composable
+internal fun PlaybackIndicator(
+    playing: Boolean,
+    modifier: Modifier = Modifier,
+    alignStart: Boolean = false,
+) {
+    Box(modifier, contentAlignment = Alignment.BottomCenter) {
+        if (playing) {
+            EqualizerBars(Modifier.fillMaxSize(), alignStart)
+        } else {
+            PlayTriangle(Modifier.fillMaxSize(), alignStart)
+        }
+    }
+}
+
+@Composable
+private fun EqualizerBars(modifier: Modifier, alignStart: Boolean) {
+    val transition = rememberInfiniteTransition()
+    val levels = List(5) { index ->
+        transition.animateFloat(
+            initialValue = 0.3f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 380 + index * 110, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse,
+                initialStartOffset = StartOffset(index * 160),
+            ),
+        )
+    }
+    Canvas(modifier) {
+        val bar = 1.4.dp.toPx()
+        val gap = 1.6.dp.toPx()
+        val total = bar * 5f + gap * 4f
+        var x = if (alignStart) 0f else (size.width - total) / 2f
+        val bottom = size.height
+        levels.forEach { level ->
+            val height = bottom * level.value
+            drawRect(TextPrimary, Offset(x, bottom - height), Size(bar, height))
+            x += bar + gap
+        }
+    }
+}
+
+@Composable
+private fun PlayTriangle(modifier: Modifier, alignStart: Boolean) {
+    Canvas(modifier) {
+        val path = Path().apply {
+            val left = if (alignStart) 0f else size.width * 0.30f
+            val right = left + size.width * 0.48f
+            moveTo(left, size.height * 0.16f)
+            lineTo(right, size.height * 0.50f)
+            lineTo(left, size.height * 0.84f)
+            close()
+        }
+        drawPath(path, TextPrimary)
     }
 }
 
@@ -348,6 +438,7 @@ private fun BrowseTile(item: MenuItem, onClick: () -> Unit) {
     }
 }
 
+/** Country name centered in the existing 42 dp cell. Long names stay on one line. */
 @Composable
 private fun CountryCell(item: MenuItem, onClick: () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
@@ -361,12 +452,14 @@ private fun CountryCell(item: MenuItem, onClick: () -> Unit) {
             .border(BorderStroke(1.dp, border))
             .clickable(interactionSource = interaction, onClick = onClick)
             .padding(horizontal = 12.dp),
-        contentAlignment = Alignment.CenterStart,
+        contentAlignment = Alignment.Center,
     ) {
         Text(
             text = item.label,
             color = TextPrimary,
             fontSize = 15.sp,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth(),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )

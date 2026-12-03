@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -90,7 +91,7 @@ internal fun StationPlayingContent(
     Row(
         modifier = Modifier
             .offset(HeaderMetrics.OriginX, 84.dp)
-            .size(HeaderMetrics.Width, 136.dp),
+            .size(HeaderMetrics.Width, 150.dp),
         verticalAlignment = Alignment.Top,
     ) {
         Column(Modifier.weight(1f).padding(end = 12.dp)) {
@@ -123,22 +124,32 @@ internal fun StationPlayingContent(
                     modifier = Modifier.padding(top = 8.dp),
                 )
             }
-            Text(
-                text = playbackStatusText(status, secondsRemaining),
-                color = PlayingInk,
-                fontSize = 15.sp,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 6.dp),
-            )
+            Row(
+                modifier = Modifier.padding(top = 6.dp).fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                PlaybackIndicator(
+                    playing = status is PlaybackStatus.Playing,
+                    alignStart = true,
+                    modifier = Modifier.size(18.dp, 14.dp),
+                )
+                Text(
+                    text = playbackStatusText(status, secondsRemaining),
+                    color = PlayingInk,
+                    fontSize = 15.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(start = 8.dp).weight(1f),
+                )
+            }
         }
         Row(
             modifier = Modifier.padding(top = 6.dp),
             verticalAlignment = Alignment.Top,
         ) {
             WebBadge()
-            StarMark(Modifier.padding(start = 10.dp, top = 1.dp).size(16.dp))
-            Box(Modifier.padding(start = 12.dp).size(112.dp)) {
+            StarMark(Modifier.padding(start = 10.dp).size(16.dp))
+            Box(Modifier.padding(start = 12.dp).size(144.dp)) {
                 StationLogo(stationUuid, name, logoUrl, homepage)
                 TrackCover(stationUuid, nowPlaying, trackArtist, trackSong, artworkUrl, catalogLookup)
             }
@@ -308,7 +319,9 @@ private fun StarMark(modifier: Modifier) {
         val path = Path()
         val cx = size.width / 2f
         val cy = size.height / 2f
-        val outer = size.minDimension / 2f
+        val strokeWidth = 1.2.dp.toPx()
+        // The tip sits half a stroke inside the slot so its outer edge meets the artwork top.
+        val outer = size.minDimension / 2f - strokeWidth / 2f
         val inner = outer * 0.42f
         for (point in 0 until 10) {
             val radius = if (point % 2 == 0) outer else inner
@@ -318,7 +331,7 @@ private fun StarMark(modifier: Modifier) {
             if (point == 0) path.moveTo(x, y) else path.lineTo(x, y)
         }
         path.close()
-        drawPath(path, PlayingInk, style = Stroke(width = 1.2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+        drawPath(path, PlayingInk, style = Stroke(width = strokeWidth, cap = StrokeCap.Round, join = StrokeJoin.Round))
     }
 }
 

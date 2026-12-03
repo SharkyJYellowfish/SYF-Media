@@ -61,6 +61,11 @@ internal object DesktopTrace {
         }
     }
 
+    fun progress(stage: String) {
+        System.err.println("applet-desktop: progress stage=$stage")
+        System.err.flush()
+    }
+
     fun event(name: String, extra: String = "") {
         val detail = if (extra.isEmpty()) "" else " $extra"
         emit(name + detail)

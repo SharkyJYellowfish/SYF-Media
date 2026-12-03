@@ -90,47 +90,78 @@ internal data class CatalogRecording(
     val artist: String,
     val video: Boolean,
     val releases: List<CatalogRelease>,
+    val creditedNames: List<String> = emptyList(),
+    val aliases: List<String> = emptyList(),
+)
+
+internal data class CoverCandidate(
+    val recordingId: String,
+    val recordingTitle: String,
+    val release: CatalogRelease,
+    val match: String,
 )
 
 internal sealed class RecordingSelection {
-    data class Chosen(
-        val recordingId: String,
-        val recordingTitle: String,
-        val releases: List<CatalogRelease>,
-    ) : RecordingSelection()
+    data class Chosen(val candidates: List<CoverCandidate>) : RecordingSelection()
 
     data class Rejected(val reason: String) : RecordingSelection()
 }
 
+/**
+ * A recording is supported when the title core and version set match and the
+ * artist is an exact credit, a documented alias, or the named act in a
+ * collaboration credit. Search score is not used. Several supported
+ * recordings are ordered by id; a different artist or version is not included.
+ */
 internal fun selectRecording(recordings: List<CatalogRecording>, identity: TrackIdentity): RecordingSelection {
     val query = analyze(identity.title)
-    val artist = normalizeArtist(identity.artist)
-    val merged = mergeRecordings(recordings).filter { recording ->
-        normalizeArtist(recording.artist) == artist
+    val merged = mergeRecordings(recordings)
+    val titled = merged.filter { sameCore(it, query) }
+    val supported = titled.mapNotNull { recording ->
+        val match = artistMatch(recording, identity.artist) ?: return@mapNotNull null
+        recording to match
     }
-    val sameSong = merged.filter { sameCore(it, query) }
-    val exact = sameSong.filter { effectiveVersions(it) == query.versions }
+    val exact = supported.filter { (recording, _) -> effectiveVersions(recording) == query.versions }
     if (exact.isEmpty()) {
-        return RecordingSelection.Rejected(if (sameSong.isEmpty()) "no-match" else "version")
+        val sameArtist = titled.filter { artistMatch(it, identity.artist) != null }
+        return RecordingSelection.Rejected(if (sameArtist.isEmpty()) "no-match" else "version")
     }
-    val official = exact.filter { recording ->
+    val official = exact.filter { (recording, _) ->
         recording.releases.any { it.status.equals("Official", ignoreCase = true) }
     }
     val pool = if (official.isNotEmpty()) official else exact
-    val ids = pool.map { it.id }.distinct()
-    if (ids.size != 1) {
-        return RecordingSelection.Rejected("ambiguous-recording")
-    }
-    val chosen = pool.first { it.id == ids.single() }
-    val releases = chosen.releases
-        .filter { it.id.isNotBlank() }
-        .distinctBy { it.id }
-        .sortedBy { releaseRank(it) }
+    val candidates = pool
+        .sortedBy { it.first.id }
+        .flatMap { (recording, match) ->
+            recording.releases
+                .filter { it.id.isNotBlank() }
+                .distinctBy { it.id }
+                .sortedWith(compareBy<CatalogRelease> { releaseRank(it) }.thenBy { it.id })
+                .map { release -> CoverCandidate(recording.id, recording.title, release, match) }
+        }
         .take(MAX_RELEASE_TRIES)
-    if (releases.isEmpty()) {
+    if (candidates.isEmpty()) {
         return RecordingSelection.Rejected("no-release")
     }
-    return RecordingSelection.Chosen(chosen.id, chosen.title, releases)
+    return RecordingSelection.Chosen(candidates)
+}
+
+internal fun artistMatch(recording: CatalogRecording, artist: String): String? {
+    val query = normalizeArtist(artist)
+    if (query.length < 2) {
+        return null
+    }
+    val names = (recording.creditedNames + recording.artist).filter { it.isNotBlank() }
+    if (names.any { normalizeArtist(it) == query }) {
+        return "exact"
+    }
+    if (recording.aliases.any { normalizeArtist(it) == query }) {
+        return "alias"
+    }
+    if (names.any { collaborationHead(it) == query }) {
+        return "collaboration"
+    }
+    return null
 }
 
 internal fun parseCatalogRecordings(body: String): List<CatalogRecording> {
@@ -155,6 +186,8 @@ internal fun parseCatalogRecordings(body: String): List<CatalogRecording> {
             disambiguation = recording.string("disambiguation"),
             artist = artistCredit(recording),
             video = recording["video"]?.jsonPrimitive?.booleanOrNull == true,
+            creditedNames = creditNames(recording),
+            aliases = creditAliases(recording),
             releases = recording.array("releases").mapNotNull { releaseElement ->
                 val release = releaseElement as? JsonObject ?: return@mapNotNull null
                 val releaseId = release.string("id")
@@ -182,9 +215,10 @@ internal sealed class CatalogDecision {
         val recordingTitle: String,
         val releaseId: String,
         val releaseTitle: String,
+        val match: String,
     ) : CatalogDecision()
 
-    data class Rejected(val reason: String) : CatalogDecision()
+    data class Rejected(val reason: String, val retryAfterMs: Long = 0) : CatalogDecision()
 }
 
 /**
@@ -195,8 +229,9 @@ internal class AlbumCatalog(
     private val fetch: (String, () -> Boolean, AtomicReference<HttpURLConnection?>?) -> LogoFetch,
     private val cache: LogoCache,
     private val pause: (Long) -> Unit = { Thread.sleep(it) },
+    private val clock: () -> Long = { System.currentTimeMillis() },
 ) {
-    private val memory = ConcurrentHashMap<String, CatalogDecision>()
+    private val memory = ConcurrentHashMap<String, HeldDecision>()
     private var lastRequestAt = 0L
 
     fun resolve(
@@ -205,10 +240,15 @@ internal class AlbumCatalog(
         slot: AtomicReference<HttpURLConnection?>?,
     ): CatalogDecision {
         val key = catalogKey(identity)
-        memory[key]?.let { return it }
+        memory[key]?.let { held ->
+            if (clock() < held.until) {
+                return held.decision
+            }
+            memory.remove(key)
+        }
         cache.read(key, CATALOG_SIGNATURE)?.let { bytes ->
-            val cached = CatalogDecision.Matched(bytes, "cache", "", "cache", "")
-            memory[key] = cached
+            val cached = CatalogDecision.Matched(bytes, "cache", "", "cache", "", "cache")
+            remember(key, cached)
             return cached
         }
         if (cancelled()) {
@@ -216,14 +256,14 @@ internal class AlbumCatalog(
         }
         val decision = search(identity, cancelled, slot)
         if (decision !is CatalogDecision.Rejected || decision.reason != "cancelled") {
-            memory[key] = decision
+            remember(key, decision)
         }
         when (decision) {
             is CatalogDecision.Matched -> {
                 cache.write(key, CATALOG_SIGNATURE, decision.bytes)
                 DesktopTrace.event(
                     "playback artwork",
-                    "result=matched source=catalog recording=${decision.recordingId} release=${decision.releaseId}",
+                    "result=matched source=catalog match=${decision.match} recording=${decision.recordingId} release=${decision.releaseId}",
                 )
             }
             is CatalogDecision.Rejected -> {
@@ -245,49 +285,52 @@ internal class AlbumCatalog(
     ): CatalogDecision {
         val first = fetchRecordings(identity, 0, cancelled, slot)
         if (first.error != null) {
-            return CatalogDecision.Rejected(first.error)
+            return CatalogDecision.Rejected(first.error, first.retryAfterMs)
         }
-        val firstSelection = selectRecording(first.recordings, identity)
-        val selection = if (firstSelection is RecordingSelection.Rejected && first.recordings.size >= SEARCH_LIMIT) {
-            if (firstSelection.reason == "ambiguous-recording") {
-                firstSelection
-            } else {
-                val second = fetchRecordings(identity, SEARCH_LIMIT, cancelled, slot)
-                if (second.error != null) {
-                    return CatalogDecision.Rejected(second.error)
-                }
-                val combined = selectRecording(first.recordings + second.recordings, identity)
-                if (combined is RecordingSelection.Chosen && second.recordings.size >= SEARCH_LIMIT) {
-                    RecordingSelection.Rejected("ambiguous-recording")
-                } else {
-                    combined
-                }
+        var recordings = first.recordings
+        var selection = selectRecording(recordings, identity)
+        val needsAnotherPage = selection is RecordingSelection.Rejected &&
+            selection.reason in setOf("no-match", "version") &&
+            first.recordings.size >= SEARCH_LIMIT
+        if (needsAnotherPage) {
+            val second = fetchRecordings(identity, SEARCH_LIMIT, cancelled, slot)
+            if (second.error != null) {
+                return CatalogDecision.Rejected(second.error, second.retryAfterMs)
             }
-        } else {
-            firstSelection
+            recordings = first.recordings + second.recordings
+            selection = selectRecording(recordings, identity)
         }
         val chosen = selection as? RecordingSelection.Chosen
             ?: return CatalogDecision.Rejected((selection as RecordingSelection.Rejected).reason)
-        for (release in chosen.releases) {
+        for (candidate in chosen.candidates) {
             if (cancelled()) {
                 return CatalogDecision.Rejected("cancelled")
             }
-            when (val front = fetchFront(release.id, cancelled, slot)) {
+            when (val front = fetchFront(candidate.release.id, cancelled, slot)) {
                 is FrontResult.Image -> {
                     return CatalogDecision.Matched(
                         front.bytes,
-                        chosen.recordingId,
-                        chosen.recordingTitle,
-                        release.id,
-                        release.title,
+                        candidate.recordingId,
+                        candidate.recordingTitle,
+                        candidate.release.id,
+                        candidate.release.title,
+                        candidate.match,
                     )
                 }
-                FrontResult.Throttled -> return CatalogDecision.Rejected("throttled")
+                is FrontResult.Throttled -> return CatalogDecision.Rejected("throttled", front.retryAfterMs)
                 FrontResult.Cancelled -> return CatalogDecision.Rejected("cancelled")
                 FrontResult.Missing -> Unit
             }
         }
         return CatalogDecision.Rejected("no-cover")
+    }
+
+    private fun remember(key: String, decision: CatalogDecision) {
+        val until = when (decision) {
+            is CatalogDecision.Matched -> Long.MAX_VALUE
+            is CatalogDecision.Rejected -> clock() + cooldownMs(decision)
+        }
+        memory[key] = HeldDecision(decision, until)
     }
 
     private fun fetchRecordings(
@@ -301,24 +344,45 @@ internal class AlbumCatalog(
         val url = "https://musicbrainz.org/ws/2/recording/?fmt=json&limit=$SEARCH_LIMIT&offset=$offset&query=$encoded"
         val fetched = pacedFetch(url, cancelled, slot)
         if (fetched.error == "cancelled" || cancelled()) {
-            return RecordingPage(emptyList(), "cancelled")
+            return RecordingPage(emptyList(), "cancelled", 0)
         }
-        if (fetched.transient || fetched.status == 503) {
+        if (fetched.status == 503 || fetched.status == 429 || fetched.error == "throttled") {
+            val wait = when {
+                fetched.retryAfterMs <= 0L -> PACE_MS
+                fetched.retryAfterMs <= IMMEDIATE_RETRY_MS -> fetched.retryAfterMs
+                else -> 0L
+            }
+            if (wait > 0L) {
+                pause(wait)
+                val retried = pacedFetch(url, cancelled, slot)
+                if (retried.status in 200..299 && retried.bytes.isNotEmpty() && retried.error != "throttled") {
+                    return recordingPage(retried)
+                }
+                val retryAfter = maxOf(wait, retried.retryAfterMs, fetched.retryAfterMs)
+                return RecordingPage(emptyList(), "throttled", retryAfter)
+            }
+            return RecordingPage(emptyList(), "throttled", fetched.retryAfterMs)
+        }
+        if (fetched.transient) {
             val retried = pacedFetch(url, cancelled, slot)
             if (retried.status !in 200..299 || retried.bytes.isEmpty()) {
-                return RecordingPage(emptyList(), if (retried.status == 503) "throttled" else "network")
+                return RecordingPage(emptyList(), "network", 0)
             }
-            return RecordingPage(parseCatalogRecordings(retried.bytes.toString(Charsets.UTF_8)), null)
+            return recordingPage(retried)
         }
         if (fetched.status !in 200..299 || fetched.bytes.isEmpty()) {
-            return RecordingPage(emptyList(), "network")
+            return RecordingPage(emptyList(), "network", 0)
         }
+        return recordingPage(fetched)
+    }
+
+    private fun recordingPage(fetched: LogoFetch): RecordingPage {
         val body = fetched.bytes.toString(Charsets.UTF_8)
         val parsed = parseCatalogRecordings(body)
         if (parsed.isEmpty() && body.contains("\"error\"")) {
-            return RecordingPage(emptyList(), "throttled")
+            return RecordingPage(emptyList(), "throttled", fetched.retryAfterMs)
         }
-        return RecordingPage(parsed, null)
+        return RecordingPage(parsed, null, 0)
     }
 
     private fun fetchFront(
@@ -342,8 +406,8 @@ internal class AlbumCatalog(
             if (image != null) {
                 return FrontResult.Image(image)
             }
-            if (fetched.transient || fetched.status == 503) {
-                return FrontResult.Throttled
+            if (fetched.transient || fetched.status == 503 || fetched.status == 429) {
+                return FrontResult.Throttled(fetched.retryAfterMs)
             }
         }
         return FrontResult.Missing
@@ -375,10 +439,26 @@ internal class AlbumCatalog(
     }
 }
 
+private data class HeldDecision(val decision: CatalogDecision, val until: Long)
+
+private data class RecordingPage(
+    val recordings: List<CatalogRecording>,
+    val error: String?,
+    val retryAfterMs: Long,
+)
+
+private fun cooldownMs(decision: CatalogDecision.Rejected): Long {
+    return when (decision.reason) {
+        "throttled" -> decision.retryAfterMs.coerceIn(MIN_THROTTLE_COOLDOWN_MS, MAX_THROTTLE_COOLDOWN_MS)
+        "network" -> NETWORK_COOLDOWN_MS
+        else -> DECISION_COOLDOWN_MS
+    }
+}
+
 private sealed class FrontResult {
     data class Image(val bytes: ByteArray) : FrontResult()
     data object Missing : FrontResult()
-    data object Throttled : FrontResult()
+    data class Throttled(val retryAfterMs: Long) : FrontResult()
     data object Cancelled : FrontResult()
 }
 
@@ -399,8 +479,6 @@ internal fun productionAlbumCatalog(): AlbumCatalog {
         cache = productionArtworkCache(),
     )
 }
-
-private data class RecordingPage(val recordings: List<CatalogRecording>, val error: String?)
 
 private fun identityOrNull(artist: String, title: String): TrackIdentity? {
     val cleanArtist = artist.trim()
@@ -494,6 +572,7 @@ private fun canonicalVersion(token: String): String? {
         "karaoke" -> "karaoke"
         "reprise" -> "reprise"
         "dub" -> "dub"
+        "cover" -> "cover"
         else -> null
     }
 }
@@ -515,6 +594,31 @@ private fun normalize(value: String): String {
 
 private fun lucene(value: String): String {
     return value.replace("\\", "\\\\").replace("\"", "\\\"")
+}
+
+private fun collaborationHead(credit: String): String? {
+    val lower = credit.lowercase()
+    val index = COLLABORATION_MARKERS.map { lower.indexOf(it) }.filter { it > 0 }.minOrNull() ?: return null
+    val head = normalizeArtist(credit.substring(0, index))
+    return head.takeIf { it.length >= 2 }
+}
+
+private fun creditNames(recording: JsonObject): List<String> {
+    return recording.array("artist-credit").flatMap { element ->
+        val credit = element as? JsonObject ?: return@flatMap emptyList()
+        val artist = credit["artist"] as? JsonObject
+        listOf(credit.string("name"), artist?.string("name").orEmpty()).filter { it.isNotEmpty() }
+    }.distinct()
+}
+
+private fun creditAliases(recording: JsonObject): List<String> {
+    return recording.array("artist-credit").flatMap { element ->
+        val credit = element as? JsonObject ?: return@flatMap emptyList()
+        val artist = credit["artist"] as? JsonObject ?: return@flatMap emptyList()
+        artist.array("aliases").mapNotNull { alias ->
+            (alias as? JsonObject)?.string("name")?.takeIf { it.isNotEmpty() }
+        }
+    }.distinct()
 }
 
 private fun artistCredit(recording: JsonObject): String {
@@ -550,7 +654,24 @@ private val catalogJson = Json { ignoreUnknownKeys = true }
 private const val SEARCH_LIMIT = 25
 private const val MAX_RELEASE_TRIES = 4
 private const val PACE_MS = 1_100L
+private const val IMMEDIATE_RETRY_MS = 5_000L
+private const val MIN_THROTTLE_COOLDOWN_MS = 5_000L
+private const val MAX_THROTTLE_COOLDOWN_MS = 60_000L
+private const val NETWORK_COOLDOWN_MS = 20_000L
+private const val DECISION_COOLDOWN_MS = 120_000L
 private const val CATALOG_SIGNATURE = "catalog"
+
+private val COLLABORATION_MARKERS = listOf(
+    " & ",
+    " and ",
+    " feat. ",
+    " feat ",
+    " featuring ",
+    " with ",
+    " x ",
+    " vs. ",
+    " vs ",
+)
 
 /**
  * MusicBrainz requires an application name and version. This project has no

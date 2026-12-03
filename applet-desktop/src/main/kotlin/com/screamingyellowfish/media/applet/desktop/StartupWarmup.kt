@@ -43,8 +43,10 @@ internal object StartupWarmup {
             return
         }
         DesktopTrace.event("before native library initialization")
+        DesktopTrace.progress("native-initializing")
         User32.INSTANCE.hashCode()
         DesktopTrace.event("after native library initialization")
+        DesktopTrace.progress("native-ready")
         DesktopTrace.event("before AWT initialization")
         Toolkit.getDefaultToolkit()
         DesktopTrace.event("after AWT initialization")
