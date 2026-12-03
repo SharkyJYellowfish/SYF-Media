@@ -1,5 +1,6 @@
 package com.screamingyellowfish.media.applet.desktop
 
+import com.screamingyellowfish.media.applet.desktop.radio.NetworkRetry
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -40,7 +41,7 @@ internal interface LogoCache {
 /**
  * Directory favicon first. A homepage icon is used only when that page
  * identifies the station, so a parked or unrelated site cannot supply artwork.
- * Successful bytes are cached. Transient transport failures are tried once more.
+ * Successful bytes are cached. Transport and HTTP failures, including 404, are tried up to five times.
  * [cancelled] stops the attempt so a newer station is not kept waiting.
  */
 internal fun resolveStationLogo(
@@ -241,8 +242,7 @@ internal fun httpFetch(
             }
             val type = connection.contentType?.substringBefore(';')?.trim()?.lowercase().orEmpty()
             if (status !in 200..299) {
-                val transient = status == 408 || status == 429 || status in 500..599
-                return LogoFetch(status, type, ByteArray(0), current, transient, "", retryAfterMillis(connection))
+                return LogoFetch(status, type, ByteArray(0), current, true, "", retryAfterMillis(connection))
             }
             val stream = connection.inputStream
             val bytes = stream.use { input ->
@@ -387,33 +387,7 @@ private fun artworkFetch(
     cancelled: () -> Boolean,
     pause: (Long) -> Unit,
 ): LogoFetch? {
-    var attempt = 0
-    var last: LogoFetch? = null
-    while (attempt < 2) {
-        if (cancelled()) {
-            return null
-        }
-        val result = fetch(url, cancelled)
-        last = result
-        if (result.error == "cancelled" || cancelled()) {
-            return null
-        }
-        if (result.transient && attempt == 0) {
-            DesktopTrace.event("playback artwork", "result=retry error=${result.error.ifBlank { "status=${result.status}" }}")
-            var waited = 0
-            while (waited < LOGO_RETRY_MS) {
-                if (cancelled()) {
-                    return null
-                }
-                pause(50)
-                waited += 50
-            }
-            attempt++
-            continue
-        }
-        return result
-    }
-    return last
+    return fetchWithAttempts("artwork", url, fetch, cancelled, pause)
 }
 
 internal fun logoSignature(request: StationLogoRequest): String {
@@ -446,9 +420,18 @@ private fun fetchReady(
     cancelled: () -> Boolean,
     pause: (Long) -> Unit,
 ): LogoFetch? {
-    var attempt = 0
+    return fetchWithAttempts("logo", url, fetch, cancelled, pause)
+}
+
+private fun fetchWithAttempts(
+    operation: String,
+    url: String,
+    fetch: (String, () -> Boolean) -> LogoFetch,
+    cancelled: () -> Boolean,
+    pause: (Long) -> Unit,
+): LogoFetch? {
     var last: LogoFetch? = null
-    while (attempt < 2) {
+    for (attempt in 0 until NetworkRetry.MaxAttempts) {
         if (cancelled()) {
             return null
         }
@@ -457,22 +440,25 @@ private fun fetchReady(
         if (result.error == "cancelled" || cancelled()) {
             return null
         }
-        if (result.transient && attempt == 0) {
-            val detail = result.error.ifBlank { "status=${result.status}" }
-            DesktopTrace.event("playback logo", "result=retry error=$detail")
-            var waited = 0
-            while (waited < LOGO_RETRY_MS) {
-                if (cancelled()) {
-                    return null
-                }
-                val step = 50L
-                pause(step)
-                waited += step.toInt()
-            }
-            attempt++
-            continue
+        val retry = result.transient && attempt + 1 < NetworkRetry.MaxAttempts
+        val reason = result.error.ifBlank { "status=${result.status}" }
+        DesktopTrace.event(
+            "playback $operation",
+            "attempt=${attempt + 1}/${NetworkRetry.MaxAttempts} retry=$retry reason=$reason",
+        )
+        if (!retry) {
+            return result
         }
-        return result
+        var waited = 0L
+        val delay = NetworkRetry.delayMs(attempt)
+        while (waited < delay) {
+            if (cancelled()) {
+                return null
+            }
+            val step = minOf(50L, delay - waited)
+            pause(step)
+            waited += step
+        }
     }
     return last
 }
@@ -649,7 +635,6 @@ private fun u32(bytes: ByteArray, offset: Int): Int {
 private val LogoStopWords = setOf("radio", "music", "station", "official", "live", "with", "from", "and", "the")
 
 private const val LOGO_TIMEOUT_MS = 4_000
-private const val LOGO_RETRY_MS = 400
 private const val MAX_LOGO_REDIRECTS = 5
 private const val LOGO_USER_AGENT = "SYF-Media-Desktop/1.0"
 internal const val MAX_LOGO_BYTES = 1_048_576

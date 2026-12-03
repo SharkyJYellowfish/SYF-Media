@@ -1,6 +1,9 @@
 package com.screamingyellowfish.media.applet.desktop.playback
 
+import com.screamingyellowfish.media.applet.desktop.STATION_LIST_IDLE_MS
+import com.screamingyellowfish.media.applet.desktop.WebRadioPresenter
 import com.screamingyellowfish.media.applet.desktop.radio.StationLoader
+import com.screamingyellowfish.media.engine.AppScreen
 import com.screamingyellowfish.media.engine.Engine
 import com.screamingyellowfish.media.engine.Station
 import com.screamingyellowfish.media.engine.StationDirectory
@@ -8,6 +11,7 @@ import com.screamingyellowfish.media.engine.StationFetchResult
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
@@ -28,6 +32,8 @@ class PlaybackDiagnosticsTest {
             connectionOpeningFailure("cannot resolve station-host port 443: No such host is known."),
         )
         assertEquals("connection", connectionOpeningFailure("HTTP connection failure"))
+        assertEquals("connection", connectionOpeningFailure("access error: HTTP 404 error"))
+        assertEquals("connection", connectionOpeningFailure("connection timed out"))
         assertNull(connectionOpeningFailure("local stream 1 error: Cancellation (0x8)"))
         assertNull(connectionOpeningFailure("Your input can't be opened"))
         assertNull(connectionOpeningFailure("cannot decode"))
@@ -35,6 +41,7 @@ class PlaybackDiagnosticsTest {
 }
 
 class StationPlaybackTest {
+    private val recoverySeconds = (PLAYBACK_RECOVERY_WINDOW_MS / 1000L).toInt()
     @Test
     fun countdownSecondsRoundsUpAndNeverGoesNegative() {
         assertEquals(20, countdownSeconds(20_000_000_000L))
@@ -112,23 +119,23 @@ class StationPlaybackTest {
         playback.replace(station("a", "http://example.invalid/a"))
         playback.awaitIdle()
         assertEquals(PlaybackStatus.Reconnecting, playback.status)
-        assertEquals(20, playback.secondsRemaining)
+        assertEquals(recoverySeconds, playback.secondsRemaining)
         clock.nanos = 1_000_000_000L
         timing.fireFirst(1_000L)
-        assertEquals(19, playback.secondsRemaining)
+        assertEquals(recoverySeconds - 1, playback.secondsRemaining)
         timing.fireFirst(1_000L)
         playback.awaitIdle()
-        assertEquals(19, playback.secondsRemaining)
+        assertEquals(recoverySeconds - 1, playback.secondsRemaining)
         assertEquals(PlaybackStatus.Reconnecting, playback.status)
-        clock.nanos = 20_000_000_000L
-        timing.fireDelay(20_000L)
-        assertEquals(PlaybackStatus.Failed("Playback failed."), playback.status)
+        clock.nanos = PLAYBACK_RECOVERY_WINDOW_NS
+        timing.fireDelay(PLAYBACK_RECOVERY_WINDOW_MS)
+        assertEquals(PlaybackStatus.Failed("Playback failed.", connectionTimeout = true), playback.status)
         assertEquals(null, playback.secondsRemaining)
         assertEquals(listOf("http://example.invalid/a", "http://example.invalid/a"), fake.played)
         val exhausted = fake.generations.last()
         fake.callback?.onFailed(exhausted, "name-resolution")
         fake.callback?.onPlaying(exhausted)
-        assertEquals(PlaybackStatus.Failed("Playback failed."), playback.status)
+        assertEquals(PlaybackStatus.Failed("Playback failed.", connectionTimeout = true), playback.status)
         assertEquals(2, fake.played.size)
         playback.release()
     }
@@ -169,19 +176,19 @@ class StationPlaybackTest {
         playback.replace(station("a", "http://example.invalid/a"))
         playback.awaitIdle()
         assertEquals(PlaybackStatus.Opening, playback.status)
-        assertEquals(20, playback.secondsRemaining)
-        assertTrue(timing.pendingDelays().contains(20_000L))
+        assertEquals(recoverySeconds, playback.secondsRemaining)
+        assertTrue(timing.pendingDelays().contains(PLAYBACK_RECOVERY_WINDOW_MS))
         assertEquals(0, fake.stopped.get())
-        clock.nanos = 20_000_000_000L
-        timing.fireDelay(20_000L)
+        clock.nanos = PLAYBACK_RECOVERY_WINDOW_NS
+        timing.fireDelay(PLAYBACK_RECOVERY_WINDOW_MS)
         playback.awaitIdle()
-        assertEquals(PlaybackStatus.Failed("Playback failed."), playback.status)
+        assertEquals(PlaybackStatus.Failed("Playback failed.", connectionTimeout = true), playback.status)
         assertEquals(1, fake.stopped.get())
         assertEquals(1, fake.played.size)
         val stalled = fake.generations.single()
         fake.callback?.onPlaying(stalled)
         fake.callback?.onFailed(stalled, "connection")
-        assertEquals(PlaybackStatus.Failed("Playback failed."), playback.status)
+        assertEquals(PlaybackStatus.Failed("Playback failed.", connectionTimeout = true), playback.status)
         assertEquals(1, fake.played.size)
         assertEquals(null, playback.secondsRemaining)
         playback.release()
@@ -199,13 +206,13 @@ class StationPlaybackTest {
         val playback = playback(fake, timing, clock)
         playback.replace(station("a", "http://example.invalid/a"))
         assertTrue(entered.await(2, java.util.concurrent.TimeUnit.SECONDS))
-        timing.fireDelay(20_000L)
-        assertEquals(PlaybackStatus.Failed("Playback failed."), playback.status)
+        timing.fireDelay(PLAYBACK_RECOVERY_WINDOW_MS)
+        assertEquals(PlaybackStatus.Failed("Playback failed.", connectionTimeout = true), playback.status)
         assertEquals(null, playback.secondsRemaining)
         held.countDown()
         playback.awaitIdle()
         fake.callback?.onPlaying(fake.generations.single())
-        assertEquals(PlaybackStatus.Failed("Playback failed."), playback.status)
+        assertEquals(PlaybackStatus.Failed("Playback failed.", connectionTimeout = true), playback.status)
         assertEquals(1, fake.played.size)
         playback.release()
     }
@@ -273,6 +280,29 @@ class StationPlaybackTest {
     }
 
     @Test
+    fun connectionTimeoutRetryStartsOneRecovery() {
+        val clock = ManualClock()
+        val fake = FakeSession()
+        fake.stall = true
+        val timing = ManualRetries()
+        val playback = playback(fake, timing, clock)
+        playback.replace(station("a", "http://example.invalid/a"))
+        playback.awaitIdle()
+        clock.nanos = PLAYBACK_RECOVERY_WINDOW_NS
+        timing.fireDelay(PLAYBACK_RECOVERY_WINDOW_MS)
+        playback.awaitIdle()
+        assertEquals(PlaybackStatus.Failed("Playback failed.", connectionTimeout = true), playback.status)
+        fake.stall = false
+        playback.retryTimedOutConnection()
+        playback.retryTimedOutConnection()
+        assertEquals(PlaybackStatus.Opening, playback.status)
+        playback.awaitIdle()
+        assertEquals(PlaybackStatus.Playing, playback.status)
+        assertEquals(listOf("http://example.invalid/a", "http://example.invalid/a"), fake.played)
+        playback.release()
+    }
+
+    @Test
     fun unclassifiedFailureIsNotRetried() {
         val fake = FakeSession()
         fake.failureType = "decoder-or-connection"
@@ -284,6 +314,10 @@ class StationPlaybackTest {
         assertEquals(1, fake.played.size)
         assertEquals(emptyList<Long>(), timing.pendingDelays())
         timing.fire()
+        playback.awaitIdle()
+        assertEquals(PlaybackStatus.Failed("Playback failed."), playback.status)
+        assertEquals(1, fake.played.size)
+        playback.retryTimedOutConnection()
         playback.awaitIdle()
         assertEquals(PlaybackStatus.Failed("Playback failed."), playback.status)
         assertEquals(1, fake.played.size)
@@ -529,7 +563,7 @@ class PlaybackNavigationTest {
         presenter.back()
         presenter.back()
         assertEquals(PlaybackStatus.Reconnecting, playback.status)
-        assertEquals(20, playback.secondsRemaining)
+        assertEquals((PLAYBACK_RECOVERY_WINDOW_MS / 1000).toInt(), playback.secondsRemaining)
         assertEquals(1, fake.played.size)
         fake.failureType = null
         timing.fire()
@@ -540,7 +574,346 @@ class PlaybackNavigationTest {
         playback.release()
     }
 
-    private fun presenter(engine: Engine, playback: StationPlayback): com.screamingyellowfish.media.applet.desktop.WebRadioPresenter {
+    @Test
+    fun listPreviousAndNextUseTheOriginatingOrder() {
+        val fake = FakeSession()
+        val engine = Engine()
+        seed(
+            engine,
+            station("a", "http://example.invalid/a"),
+            station("b", "http://example.invalid/b"),
+            station("c", "http://example.invalid/c"),
+        )
+        val presenter = presenter(engine, StationPlayback(sessions = { fake }, onUi = { it.run() }))
+        presenter.select("countries")
+        presenter.select("country-US")
+        val list = presenter.stationListState("US")
+        presenter.nextStation()
+        assertEquals(0, fake.played.size)
+        presenter.select("station-b")
+        presenter.playback.awaitIdle()
+        presenter.nextStation()
+        presenter.playback.awaitIdle()
+        assertEquals("c", (presenter.screen as AppScreen.StationDetail).stationUuid)
+        assertEquals("http://example.invalid/c", fake.played.last())
+        assertEquals("c", presenter.playback.stationId)
+        presenter.nextStation()
+        presenter.playback.awaitIdle()
+        assertEquals("a", (presenter.screen as AppScreen.StationDetail).stationUuid)
+        assertEquals("http://example.invalid/a", fake.played.last())
+        presenter.previousStation()
+        presenter.playback.awaitIdle()
+        assertEquals("c", (presenter.screen as AppScreen.StationDetail).stationUuid)
+        presenter.showOriginatingList()
+        assertTrue(presenter.screen is AppScreen.StationList)
+        assertSame(list, presenter.stationListState("US"))
+        assertEquals(PlaybackStatus.Playing, presenter.playback.status)
+        assertEquals("c", presenter.playback.stationId)
+        assertEquals(0, fake.stopped.get())
+        presenter.playback.release()
+    }
+
+    @Test
+    fun singleStationWrapRestartsThatStation() {
+        val fake = FakeSession()
+        val engine = Engine()
+        seed(engine, station("only", "http://example.invalid/only"))
+        val presenter = presenter(engine, StationPlayback(sessions = { fake }, onUi = { it.run() }))
+        presenter.select("countries")
+        presenter.select("country-US")
+        presenter.select("station-only")
+        presenter.playback.awaitIdle()
+        presenter.nextStation()
+        presenter.playback.awaitIdle()
+        assertEquals(listOf("http://example.invalid/only", "http://example.invalid/only"), fake.played)
+        assertEquals("only", (presenter.screen as AppScreen.StationDetail).stationUuid)
+        presenter.previousStation()
+        presenter.playback.awaitIdle()
+        assertEquals(3, fake.played.size)
+        presenter.playback.release()
+    }
+
+    @Test
+    fun muteSurvivesStationChangesWithoutStopping() {
+        val fake = FakeSession()
+        val engine = Engine()
+        seed(engine, station("a", "http://example.invalid/a"), station("b", "http://example.invalid/b"))
+        val playback = StationPlayback(sessions = { fake }, onUi = { it.run() })
+        val presenter = presenter(engine, playback)
+        presenter.select("countries")
+        presenter.select("country-US")
+        presenter.select("station-a")
+        playback.awaitIdle()
+        val plays = fake.played.size
+        presenter.toggleMute()
+        playback.awaitIdle()
+        assertTrue(playback.muted)
+        assertTrue(fake.muteApplied)
+        assertEquals(PlaybackStatus.Playing, playback.status)
+        assertEquals(plays, fake.played.size)
+        assertEquals(0, fake.stopped.get())
+        presenter.nextStation()
+        playback.awaitIdle()
+        assertEquals("b", playback.stationId)
+        assertTrue(fake.muteApplied)
+        assertEquals(PlaybackStatus.Playing, playback.status)
+        presenter.toggleMute()
+        playback.awaitIdle()
+        assertFalse(playback.muted)
+        assertFalse(fake.muteApplied)
+        assertEquals(PlaybackStatus.Playing, playback.status)
+        playback.release()
+    }
+
+    @Test
+    fun volumePersistsAcrossMuteAndStationChanges() {
+        val stored = intArrayOf(35)
+        val memory = object : PlayerVolumeStore {
+            override fun read(): Int = stored[0]
+            override fun write(level: Int) {
+                stored[0] = level
+            }
+        }
+        val fake = FakeSession()
+        val playback = StationPlayback(sessions = { fake }, onUi = { it.run() }, volumes = memory)
+        assertEquals(35, playback.volume)
+        playback.replace(station("a", "http://example.invalid/a"))
+        playback.awaitIdle()
+        assertEquals(35, fake.volumeAtStart)
+        assertEquals(PlaybackStatus.Playing, playback.status)
+        playback.setVolume(70)
+        playback.awaitIdle()
+        assertEquals(70, stored[0])
+        assertEquals(70, fake.volumeLevel)
+        playback.toggleMute()
+        playback.awaitIdle()
+        playback.setVolume(20)
+        playback.awaitIdle()
+        assertTrue(playback.muted)
+        assertTrue(fake.muteApplied)
+        assertEquals(20, playback.volume)
+        assertEquals(20, stored[0])
+        playback.toggleMute()
+        playback.awaitIdle()
+        assertFalse(playback.muted)
+        assertFalse(fake.muteApplied)
+        assertEquals(20, fake.volumeLevel)
+        playback.replace(station("b", "http://example.invalid/b"))
+        playback.awaitIdle()
+        assertEquals(20, fake.volumeAtStart)
+        assertEquals(PlaybackStatus.Playing, playback.status)
+        assertEquals("b", playback.stationId)
+        playback.release()
+        val restarted = FakeSession()
+        val again = StationPlayback(sessions = { restarted }, onUi = { it.run() }, volumes = memory)
+        again.replace(station("c", "http://example.invalid/c"))
+        again.awaitIdle()
+        assertEquals(20, restarted.volumeAtStart)
+        again.release()
+    }
+
+    @Test
+    fun http404UsesAllFiveAttemptsThenStaysClickable() {
+        val fake = FakeSession()
+        fake.failureType = "connection"
+        val timing = ManualRetries()
+        val playback = StationPlayback(sessions = { fake }, onUi = { it.run() }, retries = timing)
+        playback.replace(station("a", "http://example.invalid/a"))
+        playback.awaitIdle()
+        repeat(PLAYBACK_ATTEMPTS - 1) {
+            timing.fireDelay(PLAYBACK_RETRY_DELAY_MS)
+            playback.awaitIdle()
+        }
+        assertEquals(PLAYBACK_ATTEMPTS, fake.played.size)
+        assertEquals(PlaybackStatus.Failed("Playback failed.", connectionTimeout = true), playback.status)
+        timing.fire()
+        playback.awaitIdle()
+        assertEquals(PLAYBACK_ATTEMPTS, fake.played.size)
+        playback.release()
+    }
+
+    @Test
+    fun delayedInitializationDoesNotOpenAReplacedStation() {
+        val fake = FakeSession()
+        val releaseStart = CountDownLatch(1)
+        val entered = CountDownLatch(1)
+        fake.holdStart = releaseStart
+        fake.onEnterStart = { entered.countDown() }
+        val playback = StationPlayback(sessions = { fake }, onUi = { it.run() })
+        playback.replace(station("a", "http://example.invalid/a"))
+        assertTrue(entered.await(2, java.util.concurrent.TimeUnit.SECONDS))
+        assertEquals(PlaybackStatus.Opening, playback.status)
+        assertEquals(null, playback.secondsRemaining)
+        playback.replace(station("b", "http://example.invalid/b"))
+        releaseStart.countDown()
+        playback.awaitIdle()
+        assertEquals(listOf("http://example.invalid/b"), fake.played)
+        assertEquals(PlaybackStatus.Playing, playback.status)
+        playback.release()
+    }
+
+    @Test
+    fun selectingThePlayingStationReturnsWithoutStartingAgain() {
+        val fake = FakeSession()
+        val engine = Engine()
+        seed(engine, station("a", "http://example.invalid/a"), station("b", "http://example.invalid/b"))
+        val presenter = presenter(engine, StationPlayback(sessions = { fake }, onUi = { it.run() }))
+        presenter.select("countries")
+        presenter.select("country-US")
+        presenter.select("station-a")
+        presenter.playback.awaitIdle()
+        fake.callback?.onNowPlaying(fake.generations.single(), "Eagles - Take It Easy", "", "Eagles", "Take It Easy")
+        presenter.showOriginatingList()
+        val list = presenter.stationListState("US")
+        presenter.select("station-a")
+        assertEquals("a", (presenter.screen as AppScreen.StationDetail).stationUuid)
+        assertEquals(listOf("http://example.invalid/a"), fake.played)
+        assertEquals(0, fake.stopped.get())
+        assertEquals("Eagles", presenter.playback.trackArtist)
+        assertEquals("Take It Easy", presenter.playback.trackSong)
+        assertEquals(PlaybackStatus.Playing, presenter.playback.status)
+        presenter.showOriginatingList()
+        presenter.select("station-b")
+        presenter.playback.awaitIdle()
+        assertEquals("b", (presenter.screen as AppScreen.StationDetail).stationUuid)
+        assertEquals("http://example.invalid/b", fake.played.last())
+        assertSame(list, presenter.stationListState("US"))
+        presenter.playback.release()
+    }
+
+    @Test
+    fun listIdleReturnsToTheStationPlayingAtExpiry() {
+        val fake = FakeSession()
+        val idle = ManualRetries()
+        val engine = Engine()
+        seed(engine, station("a", "http://example.invalid/a"), station("b", "http://example.invalid/b"))
+        val playback = StationPlayback(sessions = { fake }, onUi = { it.run() })
+        val presenter = presenter(engine, playback, idle)
+        presenter.select("countries")
+        presenter.select("country-US")
+        presenter.select("station-a")
+        playback.awaitIdle()
+        val list = presenter.stationListState("US")
+        presenter.showOriginatingList()
+        assertEquals(listOf(STATION_LIST_IDLE_MS), idle.pendingDelays())
+        presenter.beginStationListGesture()
+        assertTrue(idle.pendingDelays().isEmpty())
+        idle.fire()
+        assertTrue(presenter.screen is AppScreen.StationList)
+        presenter.endStationListGesture()
+        assertEquals(listOf(STATION_LIST_IDLE_MS), idle.pendingDelays())
+        playback.replace(station("b", "http://example.invalid/b"))
+        playback.awaitIdle()
+        assertTrue(presenter.screen is AppScreen.StationList)
+        assertEquals("b", playback.stationId)
+        assertEquals(listOf(STATION_LIST_IDLE_MS), idle.pendingDelays())
+        val stopped = fake.stopped.get()
+        idle.fireDelay(STATION_LIST_IDLE_MS)
+        assertEquals("b", (presenter.screen as AppScreen.StationDetail).stationUuid)
+        assertEquals(listOf("http://example.invalid/a", "http://example.invalid/b"), fake.played)
+        assertEquals(stopped, fake.stopped.get())
+        presenter.back()
+        assertTrue(presenter.screen is AppScreen.StationList)
+        assertSame(list, presenter.stationListState("US"))
+        playback.release()
+    }
+
+    @Test
+    fun playingWhileTheListIsOpenStartsTheIdleReturn() {
+        val fake = FakeSession()
+        val idle = ManualRetries()
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        fake.holdFirst = release
+        fake.onEnterFirst = { entered.countDown() }
+        val engine = Engine()
+        seed(engine, station("a", "http://example.invalid/a"))
+        val playback = StationPlayback(sessions = { fake }, onUi = { it.run() })
+        val presenter = presenter(engine, playback, idle)
+        presenter.select("countries")
+        presenter.select("country-US")
+        presenter.select("station-a")
+        assertTrue(entered.await(2, java.util.concurrent.TimeUnit.SECONDS))
+        presenter.showOriginatingList()
+        assertTrue(presenter.screen is AppScreen.StationList)
+        assertEquals(PlaybackStatus.Opening, playback.status)
+        assertTrue(idle.pendingDelays().isEmpty())
+        release.countDown()
+        playback.awaitIdle()
+        assertEquals(PlaybackStatus.Playing, playback.status)
+        assertEquals(listOf(STATION_LIST_IDLE_MS), idle.pendingDelays())
+        idle.fireDelay(STATION_LIST_IDLE_MS)
+        assertEquals("a", (presenter.screen as AppScreen.StationDetail).stationUuid)
+        assertEquals(listOf("http://example.invalid/a"), fake.played)
+        playback.release()
+    }
+
+    @Test
+    fun leavingTheListOrEndingPlaybackDropsTheIdleReturn() {
+        val fake = FakeSession()
+        val idle = ManualRetries()
+        val engine = Engine()
+        seed(engine, station("a", "http://example.invalid/a"))
+        val playback = StationPlayback(sessions = { fake }, onUi = { it.run() })
+        val presenter = presenter(engine, playback, idle)
+        presenter.select("countries")
+        presenter.select("country-US")
+        presenter.select("station-a")
+        playback.awaitIdle()
+        presenter.showOriginatingList()
+        assertEquals(listOf(STATION_LIST_IDLE_MS), idle.pendingDelays())
+        presenter.back()
+        assertTrue(presenter.screen is AppScreen.Menu)
+        assertTrue(idle.pendingDelays().isEmpty())
+        idle.fire()
+        assertTrue(presenter.screen is AppScreen.Menu)
+
+        presenter.select("country-US")
+        assertEquals(listOf(STATION_LIST_IDLE_MS), idle.pendingDelays())
+        fake.failureType = "cannot decode"
+        playback.replace(station("a", "http://example.invalid/a"))
+        playback.awaitIdle()
+        assertTrue(playback.status is PlaybackStatus.Failed)
+        assertTrue(presenter.screen is AppScreen.StationList)
+        assertTrue(idle.pendingDelays().isEmpty())
+        idle.fire()
+        assertTrue(presenter.screen is AppScreen.StationList)
+        playback.release()
+    }
+
+    @Test
+    fun aLateIdleCallbackRechecksTheListAndPlayback() {
+        val fake = FakeSession()
+        val idle = UncancellableIdle()
+        val engine = Engine()
+        seed(engine, station("a", "http://example.invalid/a"))
+        val playback = StationPlayback(sessions = { fake }, onUi = { it.run() })
+        val presenter = presenter(engine, playback, idle)
+        presenter.select("countries")
+        presenter.select("country-US")
+        presenter.select("station-a")
+        playback.awaitIdle()
+        presenter.showOriginatingList()
+        val expired = idle.task ?: error("idle return was not scheduled")
+        presenter.back()
+        expired()
+        assertTrue(presenter.screen is AppScreen.Menu)
+        presenter.select("country-US")
+        val again = idle.task ?: error("idle return was not scheduled again")
+        fake.failureType = "cannot decode"
+        playback.replace(station("a", "http://example.invalid/a"))
+        playback.awaitIdle()
+        again()
+        assertTrue(presenter.screen is AppScreen.StationList)
+        assertTrue(playback.status is PlaybackStatus.Failed)
+        playback.release()
+    }
+
+    private fun presenter(
+        engine: Engine,
+        playback: StationPlayback,
+        idle: RetryTiming = ManualRetries(),
+    ): WebRadioPresenter {
         val loader = StationLoader(
             catalog = engine.stationCatalog,
             directory = object : StationDirectory {
@@ -556,10 +929,11 @@ class PlaybackNavigationTest {
             trace = { _, _ -> },
             onUi = { it.run() },
         )
-        return com.screamingyellowfish.media.applet.desktop.WebRadioPresenter(
+        return WebRadioPresenter(
             engine,
             loader,
             playback,
+            idle,
         )
     }
 
@@ -590,9 +964,21 @@ private class FakeSession : AudioSession {
     var beforePlay: (String) -> Unit = {}
     var throwNext: Throwable? = null
 
-    override fun ensureStarted(): String? = null
+    var holdStart: CountDownLatch? = null
+    var onEnterStart: () -> Unit = {}
+    private var startHeld = false
+
+    override fun ensureStarted(): String? {
+        if (!startHeld) {
+            startHeld = true
+            onEnterStart()
+            holdStart?.await()
+        }
+        return null
+    }
 
     override fun play(streamUrl: String, generation: Long, stationName: String) {
+        volumeAtStart = volumeLevel
         beforePlay(streamUrl)
         if (played.isEmpty()) {
             onEnterFirst()
@@ -617,6 +1003,18 @@ private class FakeSession : AudioSession {
         }
     }
 
+    var muteApplied = false
+    var volumeLevel = 100
+    var volumeAtStart = -1
+
+    override fun setVolume(level: Int) {
+        volumeLevel = level
+    }
+
+    override fun setMuted(muted: Boolean) {
+        muteApplied = muted
+    }
+
     override fun stop() {
         stopped.incrementAndGet()
     }
@@ -632,6 +1030,15 @@ private class FakeSession : AudioSession {
 
 private class ManualClock(var nanos: Long = 0L) : PlaybackClock {
     override fun nanoTime(): Long = nanos
+}
+
+private class UncancellableIdle : RetryTiming {
+    var task: (() -> Unit)? = null
+
+    override fun schedule(delayMs: Long, task: () -> Unit): RetryTicket {
+        this.task = task
+        return RetryTicket { }
+    }
 }
 
 private class ManualRetries : RetryTiming {

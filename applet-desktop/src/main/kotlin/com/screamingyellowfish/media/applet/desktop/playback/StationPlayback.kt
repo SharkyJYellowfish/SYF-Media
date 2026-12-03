@@ -54,6 +54,7 @@ internal class StationPlayback(
     },
     private val retries: RetryTiming = LiveRetryTiming(),
     private val clock: PlaybackClock = PlaybackClock { System.nanoTime() },
+    private val volumes: PlayerVolumeStore = FilePlayerVolumeStore(),
 ) {
     var status: PlaybackStatus by mutableStateOf(PlaybackStatus.Idle)
         private set
@@ -85,6 +86,18 @@ internal class StationPlayback(
     var stationId: String by mutableStateOf("")
         private set
 
+    /** Player mute. Station changes keep this value and do not stop playback. */
+    var muted: Boolean by mutableStateOf(false)
+        private set
+
+    /** Application volume, 0 through 100. Loaded before the first sound and kept across stations. */
+    var outputLevel: Int by mutableStateOf(volumes.read().coerceIn(0, 100))
+        private set
+    val volume: Int get() = outputLevel
+
+    /** One accepted click after a connection deadline. Cleared before the new attempt starts. */
+    private var acceptTimeoutRetry = false
+
     private val newest = AtomicLong()
     private val attemptToken = AtomicLong()
     private val pending = AtomicReference<Request?>(null)
@@ -101,10 +114,19 @@ internal class StationPlayback(
     private var pendingRetry: RetryTicket? = null
     private var pendingDeadline: RetryTicket? = null
     private var pendingTick: RetryTicket? = null
+    private var pendingBound: RetryTicket? = null
     @Volatile private var windowSelection = -1L
     @Volatile private var windowStart = -1L
     private val recoveryLock = Any()
     private val nowPlayingEpoch = AtomicLong()
+    private val statusObservers = mutableListOf<(PlaybackStatus) -> Unit>()
+
+    /** UI-thread notice after [status] changes. Used by the station-list idle return. */
+    internal fun observeStatus(observer: (PlaybackStatus) -> Unit) {
+        synchronized(statusObservers) {
+            statusObservers += observer
+        }
+    }
 
     private val listener = object : AudioSessionListener {
         override fun onPlaying(generation: Long) {
@@ -131,7 +153,8 @@ internal class StationPlayback(
                 }
                 // This attempt's later events must not schedule another retry.
                 attemptToken.incrementAndGet()
-                val retryable = !heardPlaying && isConnectionOpening(type) && windowSelection == newest.get()
+                val opening = !heardPlaying && isConnectionOpening(type) && windowSelection == newest.get()
+                val retryable = opening && attempt < PLAYBACK_ATTEMPTS
                 DesktopTrace.event(
                     "playback attempt failed",
                     traceFields() + " type=$type retryable=$retryable",
@@ -142,7 +165,7 @@ internal class StationPlayback(
                         AttemptOutcome.RETRY
                     }
                     retryable && nanosLeft(newest.get()) > 0L -> AttemptOutcome.WAIT
-                    retryable -> {
+                    opening -> {
                         closeRecoveryLocked()
                         AttemptOutcome.DEADLINE
                     }
@@ -204,16 +227,15 @@ internal class StationPlayback(
             clearWindowLocked()
             attemptToken.incrementAndGet()
             heardPlaying = false
+            activeStation = station
+            activeUuid = station.uuid
+            activeCodec = traceField(station.codec)
             val selected = newest.incrementAndGet()
-            windowStart = clock.nanoTime()
-            windowSelection = selected
             selected
         }
-        armDeadline(token)
-        armTick(token)
         pending.set(Request(token, station, attempt = 1))
         publish(PlaybackStatus.Opening)
-        publishSeconds(token, countdownSeconds(RECOVERY_WINDOW_NS))
+        publishSeconds(token, null)
         clearNowPlaying()
         DesktopTrace.event(
             "playback requested",
@@ -224,6 +246,35 @@ internal class StationPlayback(
             "station=${station.uuid} tags=${tagCount(station.tags)} favicon=${if (station.faviconUrl.isBlank()) "missing" else "present"}",
         )
         enqueue { drain() }
+    }
+
+    /** Remember [level] even while muted. Unmute plays this level rather than the level from when mute began. */
+    fun setVolume(level: Int) {
+        if (released.get()) {
+            return
+        }
+        val next = level.coerceIn(0, 100)
+        outputLevel = next
+        volumes.write(next)
+        enqueue {
+            if (!released.get()) {
+                session?.setVolume(next)
+            }
+        }
+    }
+
+    /** Mute or unmute the current player. A second click reverses the first; playback keeps running. */
+    fun toggleMute() {
+        if (released.get()) {
+            return
+        }
+        val next = !muted
+        muted = next
+        enqueue {
+            if (!released.get()) {
+                session?.setMuted(next)
+            }
+        }
     }
 
     /** The selection succeeded, but the catalog no longer has that station. */
@@ -292,7 +343,7 @@ internal class StationPlayback(
         val station = activeStation ?: return
         DesktopTrace.event(
             "playback retry scheduled",
-            traceFields() + " next=$next delayMs=$RETRY_DELAY_MS type=$type",
+            traceFields() + " next=$next/${PLAYBACK_ATTEMPTS} delayMs=$RETRY_DELAY_MS type=$type",
         )
         pendingRetry = retries.schedule(RETRY_DELAY_MS) {
             val accepted = synchronized(recoveryLock) {
@@ -307,7 +358,7 @@ internal class StationPlayback(
     }
 
     private fun armDeadline(selection: Long) {
-        pendingDeadline = retries.schedule(RECOVERY_WINDOW_MS) {
+        pendingDeadline = retries.schedule(PLAYBACK_RECOVERY_WINDOW_MS) {
             onDeadline(selection)
         }
     }
@@ -344,9 +395,25 @@ internal class StationPlayback(
         // Publish before stop. libvlc startup and stop can block the player
         // thread, and the screen must not wait for that call.
         publishSeconds(selection, null)
-        DesktopTrace.event("playback failed", traceFields() + " type=recovery-deadline")
-        publish(PlaybackStatus.Failed("Playback failed."))
+        val reason = if (attempt >= PLAYBACK_ATTEMPTS) "attempts-exhausted" else "recovery-deadline"
+        DesktopTrace.event("playback failed", traceFields() + " type=$reason")
+        publish(PlaybackStatus.Failed("Playback failed.", connectionTimeout = true))
         enqueue { stopCurrent() }
+    }
+
+    /**
+     * Start one new recovery window for the station that just timed out.
+     * A second click while that call is still being accepted does nothing.
+     */
+    fun retryTimedOutConnection() {
+        val station = synchronized(recoveryLock) {
+            if (released.get() || !acceptTimeoutRetry) {
+                return
+            }
+            acceptTimeoutRetry = false
+            activeStation
+        } ?: return
+        replace(station)
     }
 
     /** Caller holds [recoveryLock]. Returns whether this call closed the window. */
@@ -362,8 +429,9 @@ internal class StationPlayback(
 
     private fun finishDeadline() {
         publishSeconds(newest.get(), null)
-        DesktopTrace.event("playback failed", traceFields() + " type=recovery-deadline")
-        publish(PlaybackStatus.Failed("Playback failed."))
+        val reason = if (attempt >= PLAYBACK_ATTEMPTS) "attempts-exhausted" else "recovery-deadline"
+        DesktopTrace.event("playback failed", traceFields() + " type=$reason")
+        publish(PlaybackStatus.Failed("Playback failed.", connectionTimeout = true))
         enqueue { stopCurrent() }
     }
 
@@ -377,6 +445,9 @@ internal class StationPlayback(
         val tick = pendingTick
         pendingTick = null
         tick?.cancel()
+        val bound = pendingBound
+        pendingBound = null
+        bound?.cancel()
     }
 
     private fun countdownActive(selection: Long): Boolean {
@@ -407,7 +478,53 @@ internal class StationPlayback(
         if (selection != windowSelection || windowStart < 0L) {
             return Long.MIN_VALUE
         }
-        return windowStart + RECOVERY_WINDOW_NS - clock.nanoTime()
+        return windowStart + PLAYBACK_RECOVERY_WINDOW_NS - clock.nanoTime()
+    }
+
+    private fun armRecoveryIfNeeded(selection: Long) {
+        val start = synchronized(recoveryLock) {
+            if (released.get() || newest.get() != selection) {
+                false
+            } else if (windowSelection == selection && windowStart >= 0L) {
+                false
+            } else {
+                windowStart = clock.nanoTime()
+                windowSelection = selection
+                true
+            }
+        }
+        if (!start) {
+            return
+        }
+        armDeadline(selection)
+        armTick(selection)
+        publishSeconds(selection, countdownSeconds(PLAYBACK_RECOVERY_WINDOW_NS))
+        DesktopTrace.event(
+            "playback recovery started",
+            traceFields() + " windowMs=$PLAYBACK_RECOVERY_WINDOW_MS boundMs=$PLAYBACK_ATTEMPT_BOUND_MS",
+        )
+    }
+
+    private fun armAttemptBound(generation: Long, selection: Long) {
+        val ticket = retries.schedule(PLAYBACK_ATTEMPT_BOUND_MS) {
+            val current = synchronized(recoveryLock) {
+                currentAttempt(generation) && !heardPlaying && windowSelection == selection
+            }
+            if (!current) {
+                return@schedule
+            }
+            DesktopTrace.event("playback attempt bound", traceFields() + " boundMs=$PLAYBACK_ATTEMPT_BOUND_MS")
+            try {
+                session?.stop()
+            } catch (ex: Exception) {
+                DesktopTrace.event("playback stop failed", "error=${ex.javaClass.simpleName}")
+            }
+            enqueue { listener.onFailed(generation, "timeout") }
+        }
+        synchronized(recoveryLock) {
+            pendingBound?.cancel()
+            pendingBound = ticket
+        }
     }
 
     private fun drain() {
@@ -457,7 +574,24 @@ internal class StationPlayback(
             is OpenDecision.Play -> decision.generation
         }
         clearNowPlaying()
+        val initStarted = System.nanoTime()
+        val coldStart = session == null
+        if (coldStart) {
+            DesktopTrace.event("playback libvlc init start", traceFields())
+        }
         val audio = readySession(request) ?: return
+        val initMs = (System.nanoTime() - initStarted) / 1_000_000L
+        val superseded = synchronized(recoveryLock) {
+            request.token != newest.get() || released.get()
+        }
+        if (superseded) {
+            DesktopTrace.event(
+                "playback opening skipped",
+                "reason=replaced initMs=$initMs station=${station.uuid}",
+            )
+            return
+        }
+        armRecoveryIfNeeded(request.token)
         val stillOpen = synchronized(recoveryLock) {
             request.token == newest.get() &&
                 !released.get() &&
@@ -465,11 +599,16 @@ internal class StationPlayback(
                 nanosLeft(request.token) > 0L
         }
         if (!stillOpen) {
+            DesktopTrace.event("playback opening skipped", "reason=expired initMs=$initMs station=${station.uuid}")
             return
         }
-        DesktopTrace.event("playback opening", traceFields())
+        DesktopTrace.event("playback opening", traceFields() + " initMs=$initMs")
+        armAttemptBound(generation, request.token)
         try {
+            audio.setVolume(volume)
             audio.play(url, generation, station.name)
+            audio.setVolume(volume)
+            audio.setMuted(muted)
         } catch (ex: Exception) {
             failStart(generation, ex.javaClass.simpleName)
         } catch (ex: Throwable) {
@@ -617,7 +756,7 @@ internal class StationPlayback(
     }
 
     private fun traceFields(): String {
-        return "station=$activeUuid codec=$activeCodec attempt=$attempt"
+        return "station=$activeUuid codec=$activeCodec attempt=$attempt/${PLAYBACK_ATTEMPTS}"
     }
 
     private fun publish(next: PlaybackStatus) {
@@ -625,12 +764,17 @@ internal class StationPlayback(
             return
         }
         val uuid = activeUuid
+        synchronized(recoveryLock) {
+            acceptTimeoutRetry = next is PlaybackStatus.Failed && next.connectionTimeout
+        }
         onUi {
             status = next
             stationId = uuid
             if (next is PlaybackStatus.Playing || next is PlaybackStatus.Failed) {
                 secondsRemaining = null
             }
+            val observers = synchronized(statusObservers) { statusObservers.toList() }
+            observers.forEach { it(next) }
         }
     }
 
@@ -723,10 +867,8 @@ internal class StationPlayback(
             }
         }
 
-        const val RECOVERY_WINDOW_MS = 20_000L
-        const val RECOVERY_WINDOW_NS = 20_000_000_000L
-        const val RETRY_DELAY_MS = 1_000L
-        const val RETRY_DELAY_NS = 1_000_000_000L
+        const val RETRY_DELAY_MS = PLAYBACK_RETRY_DELAY_MS
+        const val RETRY_DELAY_NS = PLAYBACK_RETRY_DELAY_MS * 1_000_000L
         const val RELEASE_WAIT_SECONDS = 5L
     }
 }
@@ -738,8 +880,20 @@ internal fun countdownSeconds(remainingNs: Long): Int {
     return ((remainingNs + 1_000_000_000L - 1) / 1_000_000_000L).toInt()
 }
 
+internal const val PLAYBACK_ATTEMPTS = 5
+internal const val PLAYBACK_ATTEMPT_BOUND_MS = 8_000L
+internal const val PLAYBACK_RETRY_DELAY_MS = 1_000L
+
+/**
+ * Five bounded connection attempts plus the four waits between them.
+ * Player initialization is not part of this window.
+ */
+internal const val PLAYBACK_RECOVERY_WINDOW_MS =
+    PLAYBACK_ATTEMPTS * PLAYBACK_ATTEMPT_BOUND_MS + (PLAYBACK_ATTEMPTS - 1) * PLAYBACK_RETRY_DELAY_MS
+internal const val PLAYBACK_RECOVERY_WINDOW_NS = PLAYBACK_RECOVERY_WINDOW_MS * 1_000_000L
+
 private fun isConnectionOpening(type: String): Boolean {
-    return type == "name-resolution" || type == "connection"
+    return type == "name-resolution" || type == "connection" || type == "timeout" || type == "http"
 }
 
 private fun traceField(value: String): String {

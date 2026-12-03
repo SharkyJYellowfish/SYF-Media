@@ -33,7 +33,10 @@ internal fun connectionOpeningFailure(message: String?): String? {
     if (lower.contains("no such host is known") || lower.contains("cannot resolve ")) {
         return "name-resolution"
     }
-    if (lower.contains("http connection failure")) {
+    if (lower.contains("http connection failure") || lower.contains("connection timed out") || lower.contains("timed out")) {
+        return "connection"
+    }
+    if (Regex("http\\s+\\d{3}").containsMatchIn(lower) || lower.contains("http error")) {
         return "connection"
     }
     return null

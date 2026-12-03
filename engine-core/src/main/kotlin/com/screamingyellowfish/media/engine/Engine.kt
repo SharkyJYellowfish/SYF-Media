@@ -47,6 +47,55 @@ class Engine(
         return ScreenResult(success = true, message = "", screen = screen)
     }
 
+    /** Leave station detail for the list that opened it. Playback is not involved. */
+    fun showStationList(): ScreenResult {
+        val current = screen as? AppScreen.StationDetail
+            ?: return stay("No station is open.")
+        val previous = history.lastOrNull()
+        if (previous is AppScreen.StationList && previous.countryCode == current.countryCode) {
+            return back()
+        }
+        screen = AppScreen.StationList(countryCode = current.countryCode, countryName = current.countryName)
+        return ScreenResult(success = true, message = "", screen = screen)
+    }
+
+    /**
+     * Open Now Playing for [uuid] while a station list is showing.
+     * The list stays underneath, so Back returns to that same list.
+     */
+    fun showStationFromList(uuid: String): ScreenResult {
+        val current = screen as? AppScreen.StationList
+            ?: return stay("No station list is open.")
+        if (uuid.isEmpty()) {
+            return stay("No station is open.")
+        }
+        val station = stationCatalog.station(uuid)
+        val code = station?.countryCode?.takeIf { it.isNotEmpty() } ?: current.countryCode
+        val name = if (code == current.countryCode) {
+            current.countryName
+        } else {
+            countryDirectory.load().countries.firstOrNull { it.code == code }?.name ?: code
+        }
+        history.addLast(current)
+        screen = AppScreen.StationDetail(
+            countryCode = code,
+            countryName = name,
+            stationUuid = uuid,
+        )
+        return ScreenResult(success = true, message = "", screen = screen)
+    }
+
+    /** Point the open detail screen at another station without covering the originating list. */
+    fun replaceStation(uuid: String): ScreenResult {
+        val current = screen as? AppScreen.StationDetail
+            ?: return stay("No station is open.")
+        if (uuid.isEmpty()) {
+            return stay("No station is open.")
+        }
+        screen = current.copy(stationUuid = uuid)
+        return ScreenResult(success = true, message = "", screen = screen)
+    }
+
     private fun stay(message: String): ScreenResult {
         return ScreenResult(success = false, message = message, screen = screen)
     }

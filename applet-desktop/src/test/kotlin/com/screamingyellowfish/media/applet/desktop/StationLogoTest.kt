@@ -81,7 +81,28 @@ class StationLogoTest {
         )
         assertEquals("directory", resolved?.source)
         assertEquals(2, tries)
+    }
 
+    @Test
+    fun http404IsTriedFiveTimes() {
+        var tries = 0
+        val fetch = scripted { url ->
+            tries++
+            LogoFetch(404, "", ByteArray(0), url, true, "")
+        }
+        val resolved = resolveStationLogo(
+            StationLogoRequest("missing", "Missing", "https://station.example/logo.png", ""),
+            fetch,
+            MemoryLogoCache(),
+            { false },
+            pause = {},
+        )
+        assertEquals(null, resolved)
+        assertEquals(com.screamingyellowfish.media.applet.desktop.radio.NetworkRetry.MaxAttempts, tries)
+    }
+
+    @Test
+    fun aLaterSelectionIsNotOverwritten() {
         val queued = mutableListOf<Runnable>()
         val seen = mutableListOf<String?>()
         val artwork = StationArtwork(

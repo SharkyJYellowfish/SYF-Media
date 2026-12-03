@@ -14,5 +14,5 @@ internal sealed class PlaybackStatus {
 
     data object Playing : PlaybackStatus()
 
-    data class Failed(val reason: String) : PlaybackStatus()
+    data class Failed(val reason: String, val connectionTimeout: Boolean = false) : PlaybackStatus()
 }

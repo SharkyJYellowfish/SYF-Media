@@ -15,13 +15,14 @@ class NetworkRetryTest {
         assertTrue(NetworkRetry.shouldRetry(SocketTimeoutException("timeout")))
         assertTrue(NetworkRetry.shouldRetry(HttpStatusException(429, 500)))
         assertTrue(NetworkRetry.shouldRetry(HttpStatusException(503)))
+        assertTrue(NetworkRetry.shouldRetry(HttpStatusException(404)))
+        assertTrue(NetworkRetry.shouldRetry(HttpStatusException(400)))
     }
 
     @Test
-    fun doesNotRetryCancellationOrPermanentClientErrors() {
+    fun doesNotRetryCancellationOrAMalformedAddress() {
         assertFalse(NetworkRetry.shouldRetry(CancellationException("stop")))
-        assertFalse(NetworkRetry.shouldRetry(HttpStatusException(400)))
-        assertFalse(NetworkRetry.shouldRetry(HttpStatusException(404)))
+        assertFalse(NetworkRetry.shouldRetry(java.net.MalformedURLException("bad")))
     }
 
     @Test

@@ -23,7 +23,7 @@ fun main(args: Array<String>) {
         DesktopTrace.start(session, attempt)
         DesktopTrace.event(
             "main after DesktopTrace.start",
-            "jvmMainToTraceStartMs=${(System.nanoTime() - jvmMainNs) / 1_000_000L} ods=async",
+            "jvmMainToTraceStartMs=${(System.nanoTime() - jvmMainNs) / 1_000_000L} diagnostics=stderr-host",
         )
         DesktopRuntime.run()
         DesktopTrace.event("main returning after protocol loop")

@@ -7,11 +7,12 @@ import java.net.UnknownHostException
 import java.util.concurrent.CancellationException
 
 /**
- * One bounded attempt budget for discovery and station HTTP. Failover and
- * retries share these three attempts so nested DNS×host loops cannot multiply.
+ * One bounded attempt budget for a network operation: the first request plus
+ * four retries. Discovery and the station HTTP call share that budget so a
+ * DNS failure cannot multiply into a second set of host attempts.
  */
 internal object NetworkRetry {
-    const val MaxAttempts = 3
+    const val MaxAttempts = 5
     const val MaxDelayMs = 2_000L
 
     fun delayMs(attemptIndex: Int): Long {
@@ -26,9 +27,9 @@ internal object NetworkRetry {
             return false
         }
         if (error is HttpStatusException) {
-            return error.status == 429 || error.status in 500..599
+            return true
         }
-        if (error is java.io.FileNotFoundException || error is java.net.MalformedURLException) {
+        if (error is java.net.MalformedURLException) {
             return false
         }
         return error is UnknownHostException ||

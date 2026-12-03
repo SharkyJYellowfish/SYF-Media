@@ -14,7 +14,7 @@ import java.util.concurrent.CancellationException
  * Radio Browser HTTP client. Application discovery cache stores SRV hostnames
  * or HTTP-proven working hosts only. The configured round-robin name is never
  * written as successful discovery. Failures invalidate that host. SRV lookup
- * (not PTR) supplies alternate TLS names for failover inside one 3-attempt budget.
+ * (not PTR) supplies alternate TLS names for failover inside one five-attempt budget.
  */
 internal class RadioBrowserDirectory(
     private val trace: (String, String) -> Unit,

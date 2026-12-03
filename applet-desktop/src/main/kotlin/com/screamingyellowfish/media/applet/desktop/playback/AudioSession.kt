@@ -12,6 +12,12 @@ internal interface AudioSession {
 
     fun stop()
 
+    /** Application volume, 0 through 100. While muted this is remembered and not heard. */
+    fun setVolume(level: Int)
+
+    /** Mute or unmute without stopping playback. Unmute uses the current [setVolume] level. */
+    fun setMuted(muted: Boolean)
+
     fun release()
 
     fun setListener(listener: AudioSessionListener)

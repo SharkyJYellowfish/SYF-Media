@@ -5,6 +5,7 @@ import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.StartOffset
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.keyframes
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -26,8 +27,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items as lazyItems
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -36,10 +40,20 @@ import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -180,12 +194,13 @@ private fun StationDirectory(screen: AppScreen.StationList, presenter: WebRadioP
         onBack = { presenter.back() },
         kind = HeaderKind.StationList,
     )
+    val listState = presenter.stationListState(screen.countryCode)
     Row(
         modifier = Modifier
             .offset(32.dp, 99.dp)
-            .size(591.dp, 184.dp),
+            .size(591.dp, 184.dp)
+            .stationListIdle(presenter, listState),
     ) {
-        val listState = presenter.stationListState(screen.countryCode)
         LazyColumn(
             state = listState,
             modifier = Modifier.weight(1f).fillMaxHeight(),
@@ -233,6 +248,88 @@ private fun StationDirectory(screen: AppScreen.StationList, presenter: WebRadioP
     }
 }
 
+/**
+ * Presses, drags, scrolling, and keyboard navigation restart the quiet return.
+ * Pointer movement without a press does not. An in-progress gesture holds the return.
+ */
+@Composable
+private fun Modifier.stationListIdle(
+    presenter: WebRadioPresenter,
+    listState: LazyListState,
+): Modifier {
+    val keyboardHeld = remember { intArrayOf(0) }
+    LaunchedEffect(listState) {
+        var held = false
+        try {
+            snapshotFlow { listState.isScrollInProgress }.collect { active ->
+                if (active && !held) {
+                    held = true
+                    presenter.beginStationListGesture()
+                } else if (!active && held) {
+                    held = false
+                    presenter.endStationListGesture()
+                }
+            }
+        } finally {
+            if (held) {
+                presenter.endStationListGesture()
+            }
+        }
+    }
+    DisposableEffect(presenter) {
+        onDispose {
+            if (keyboardHeld[0] == 1) {
+                keyboardHeld[0] = 0
+                presenter.endStationListGesture()
+            }
+        }
+    }
+    return this
+        .onPreviewKeyEvent { event ->
+            if (event.key.isStationListNavigation()) {
+                when (event.type) {
+                    KeyEventType.KeyDown -> if (keyboardHeld[0] == 0) {
+                        keyboardHeld[0] = 1
+                        presenter.beginStationListGesture()
+                    }
+                    KeyEventType.KeyUp -> if (keyboardHeld[0] == 1) {
+                        keyboardHeld[0] = 0
+                        presenter.endStationListGesture()
+                    }
+                    else -> Unit
+                }
+            }
+            false
+        }
+        .pointerInput(presenter) {
+            awaitEachGesture {
+                awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                presenter.beginStationListGesture()
+                try {
+                    var pressed = true
+                    while (pressed) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        pressed = event.changes.any { it.pressed }
+                    }
+                } finally {
+                    presenter.endStationListGesture()
+                }
+            }
+        }
+}
+
+private fun Key.isStationListNavigation(): Boolean {
+    return this == Key.DirectionUp ||
+        this == Key.DirectionDown ||
+        this == Key.DirectionLeft ||
+        this == Key.DirectionRight ||
+        this == Key.PageUp ||
+        this == Key.PageDown ||
+        this == Key.MoveHome ||
+        this == Key.MoveEnd ||
+        this == Key.Tab
+}
+
 @Composable
 private fun StationDetails(screen: AppScreen.StationDetail, presenter: WebRadioPresenter) {
     StationPlaying(screen, presenter)
@@ -277,22 +374,46 @@ private fun StationRow(station: Station, playing: Boolean, onClick: () -> Unit) 
 }
 
 /**
- * Fixed 18×14 slot. Playing draws five bars from one baseline; any other
- * state draws a play triangle. The equalizer clock ends when this leaves
- * composition or [playing] becomes false.
+ * Fixed slot. Playing draws five bars. Connecting flashes the play triangle
+ * on for 500 ms and off for 500 ms, starting visible. Every other state draws
+ * a solid triangle. The clocks stop when this leaves composition or the
+ * branch that owns them is no longer composed.
  */
 @Composable
 internal fun PlaybackIndicator(
     playing: Boolean,
     modifier: Modifier = Modifier,
     alignStart: Boolean = false,
+    connecting: Boolean = false,
 ) {
     Box(modifier, contentAlignment = Alignment.BottomCenter) {
-        if (playing) {
-            EqualizerBars(Modifier.fillMaxSize(), alignStart)
-        } else {
-            PlayTriangle(Modifier.fillMaxSize(), alignStart)
+        when {
+            playing -> EqualizerBars(Modifier.fillMaxSize(), alignStart)
+            connecting -> FlashingPlayTriangle(Modifier.fillMaxSize(), alignStart)
+            else -> PlayTriangle(Modifier.fillMaxSize(), alignStart)
         }
+    }
+}
+
+@Composable
+private fun FlashingPlayTriangle(modifier: Modifier, alignStart: Boolean) {
+    val transition = rememberInfiniteTransition()
+    val shown = transition.animateFloat(
+        initialValue = 1f,
+        targetValue = 0f,
+        animationSpec = infiniteRepeatable(
+            animation = keyframes {
+                durationMillis = 1_000
+                1f at 0
+                1f at 499
+                0f at 500
+                0f at 999
+            },
+            repeatMode = RepeatMode.Restart,
+        ),
+    )
+    if (shown.value >= 0.5f) {
+        PlayTriangle(modifier, alignStart)
     }
 }
 

@@ -12,6 +12,7 @@ import com.screamingyellowfish.media.applet.desktop.verifiedPlayerArtwork
 import uk.co.caprica.vlcj.media.Media
 import uk.co.caprica.vlcj.media.MediaEventAdapter
 import uk.co.caprica.vlcj.media.MediaEventListener
+import uk.co.caprica.vlcj.media.MediaStatistics
 import uk.co.caprica.vlcj.media.Meta
 import uk.co.caprica.vlcj.player.base.MediaPlayer
 import uk.co.caprica.vlcj.player.base.MediaPlayerEventAdapter
@@ -51,6 +52,8 @@ internal class VlcAudioSession : AudioSession {
     private var lastTitle: String? = null
     private var lastNowPlaying: String? = null
     private val metaLock = Any()
+    private var muted = false
+    private var level = 100
     private val icyWatch = IcyTrackWatch { generation, text, artwork ->
         val label = synchronized(metaLock) {
             if (openingGeneration != generation) {
@@ -76,6 +79,14 @@ internal class VlcAudioSession : AudioSession {
                 NativeDiscovery(),
                 "--no-video",
                 "--intf=dummy",
+                // The install's plugins.dat is older than the plugin files, and
+                // this process cannot rewrite Program Files. Skipping the cache
+                // avoids the repeated stale-cache errors. The scan happens once
+                // per process, before the recovery window starts.
+                "--no-plugins-cache",
+                // One connection attempt is owned by StationPlayback. VLC must
+                // not add its own reconnect loop inside that attempt.
+                "--ipv4-timeout=$ATTEMPT_TIMEOUT_MS",
                 // VLC's metadata fetchers look up a cover by artist and title.
                 // That can attach a different release, so they stay disabled.
                 // A cover is used only when this stream supplies its address.
@@ -87,7 +98,7 @@ internal class VlcAudioSession : AudioSession {
                 log.addLogListener(redactingLog)
             }
             player = created.mediaPlayers().newMediaPlayer()
-            DesktopTrace.event("playback libvlc ready")
+            DesktopTrace.event("playback libvlc ready", "pluginsCache=disabled ipv4TimeoutMs=$ATTEMPT_TIMEOUT_MS")
             null
         } catch (ex: Exception) {
             release()
@@ -133,7 +144,19 @@ internal class VlcAudioSession : AudioSession {
             // The listener is attached after play() returns instead.
 
             override fun playing(mediaPlayer: MediaPlayer) {
+                reapplyOutput("playing")
+                logAudio(mediaPlayer, "playing")
                 listener?.onPlaying(generation)
+                Thread({
+                    try {
+                        Thread.sleep(2_000)
+                    } catch (_: InterruptedException) {
+                        return@Thread
+                    }
+                    if (openingGeneration == generation) {
+                        logAudio(mediaPlayer, "after-2s")
+                    }
+                }, "station-audio-stats").apply { isDaemon = true }.start()
             }
 
             override fun error(mediaPlayer: MediaPlayer) {
@@ -144,6 +167,7 @@ internal class VlcAudioSession : AudioSession {
         events?.let { mediaPlayer.events().removeMediaPlayerEventListener(it) }
         events = callback
         mediaPlayer.events().addMediaPlayerEventListener(callback)
+        applyOutput()
         val started = mediaPlayer.media().play(streamUrl)
         if (!started) {
             listener?.onFailed(generation, "start-rejected")
@@ -154,6 +178,56 @@ internal class VlcAudioSession : AudioSession {
         mediaPlayer.media().events()?.addMediaEventListener(metaListener)
         mediaPlayer.media().meta()?.let { publishMeta(it, generation, stationName, "current") }
         icyWatch.start(streamUrl, generation)
+        applyOutput()
+    }
+
+    override fun setVolume(level: Int) {
+        this.level = level.coerceIn(0, 100)
+        applyOutput()
+    }
+
+    override fun setMuted(muted: Boolean) {
+        this.muted = muted
+        applyOutput()
+    }
+
+    private fun applyOutput() {
+        reapplyOutput("apply")
+    }
+
+    private fun reapplyOutput(whenLabel: String) {
+        val audio = player?.audio() ?: return
+        if (muted) {
+            audio.setMute(true)
+            DesktopTrace.event("playback audio", "when=$whenLabel level=$level mute=true heard=${audio.volume()}")
+            return
+        }
+        val applied = audio.setVolume(level)
+        audio.setMute(false)
+        val heard = audio.volume()
+        if (heard == 0 && level > 0) {
+            audio.setVolume(level)
+        }
+        DesktopTrace.event(
+            "playback audio",
+            "when=$whenLabel level=$level heard=${audio.volume()} mute=${audio.isMute()} applied=$applied",
+        )
+    }
+
+    private fun logAudio(mediaPlayer: MediaPlayer, whenLabel: String) {
+        try {
+            val audio = mediaPlayer.audio()
+            val stats: MediaStatistics = mediaPlayer.media().info().statistics()
+            val device = playbackDiagnosticDetail(audio.outputDevice()) ?: "redacted"
+            DesktopTrace.event(
+                "playback audio",
+                "when=$whenLabel tracks=${audio.trackCount()} track=${audio.track()} device=$device " +
+                    "decodedAudio=${stats.decodedAudio()} playedBuffers=${stats.audioBuffersPlayed()} " +
+                    "lostBuffers=${stats.audioBuffersLost()} demuxBytes=${stats.demuxBytesRead()}",
+            )
+        } catch (ex: Exception) {
+            DesktopTrace.event("playback audio", "when=$whenLabel error=${ex.javaClass.simpleName}")
+        }
     }
 
     private fun publishMeta(meta: uk.co.caprica.vlcj.media.MetaApi, generation: Long, stationName: String, type: String) {
@@ -276,6 +350,8 @@ internal class VlcAudioSession : AudioSession {
         }
     }
 }
+
+private const val ATTEMPT_TIMEOUT_MS = 8_000
 
 private fun present(value: String?): Int = if (value.isNullOrBlank()) 0 else 1
 

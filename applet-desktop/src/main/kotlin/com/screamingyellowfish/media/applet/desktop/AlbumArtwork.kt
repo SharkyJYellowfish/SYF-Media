@@ -1,5 +1,7 @@
 package com.screamingyellowfish.media.applet.desktop
 
+import com.screamingyellowfish.media.applet.desktop.radio.HttpStatusException
+import com.screamingyellowfish.media.applet.desktop.radio.NetworkRetry
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -342,33 +344,12 @@ internal class AlbumCatalog(
         val query = "recording:\"${lucene(identity.title)}\" AND artist:\"${lucene(identity.artist)}\""
         val encoded = URLEncoder.encode(query, Charsets.UTF_8)
         val url = "https://musicbrainz.org/ws/2/recording/?fmt=json&limit=$SEARCH_LIMIT&offset=$offset&query=$encoded"
-        val fetched = pacedFetch(url, cancelled, slot)
+        val fetched = fetchBudget("catalog-search", url, cancelled, slot)
         if (fetched.error == "cancelled" || cancelled()) {
             return RecordingPage(emptyList(), "cancelled", 0)
         }
         if (fetched.status == 503 || fetched.status == 429 || fetched.error == "throttled") {
-            val wait = when {
-                fetched.retryAfterMs <= 0L -> PACE_MS
-                fetched.retryAfterMs <= IMMEDIATE_RETRY_MS -> fetched.retryAfterMs
-                else -> 0L
-            }
-            if (wait > 0L) {
-                pause(wait)
-                val retried = pacedFetch(url, cancelled, slot)
-                if (retried.status in 200..299 && retried.bytes.isNotEmpty() && retried.error != "throttled") {
-                    return recordingPage(retried)
-                }
-                val retryAfter = maxOf(wait, retried.retryAfterMs, fetched.retryAfterMs)
-                return RecordingPage(emptyList(), "throttled", retryAfter)
-            }
             return RecordingPage(emptyList(), "throttled", fetched.retryAfterMs)
-        }
-        if (fetched.transient) {
-            val retried = pacedFetch(url, cancelled, slot)
-            if (retried.status !in 200..299 || retried.bytes.isEmpty()) {
-                return RecordingPage(emptyList(), "network", 0)
-            }
-            return recordingPage(retried)
         }
         if (fetched.status !in 200..299 || fetched.bytes.isEmpty()) {
             return RecordingPage(emptyList(), "network", 0)
@@ -394,7 +375,11 @@ internal class AlbumCatalog(
             return FrontResult.Missing
         }
         for (leaf in listOf("front-250", "front")) {
-            val fetched = pacedFetch(
+            if (leaf == "front") {
+                DesktopTrace.event("catalog artwork", "fallback=front")
+            }
+            val fetched = fetchBudget(
+                "catalog-cover",
                 "https://coverartarchive.org/release/$releaseId/$leaf",
                 cancelled,
                 slot,
@@ -406,11 +391,43 @@ internal class AlbumCatalog(
             if (image != null) {
                 return FrontResult.Image(image)
             }
-            if (fetched.transient || fetched.status == 503 || fetched.status == 429) {
+            if (fetched.status == 503 || fetched.status == 429 || fetched.error == "throttled") {
                 return FrontResult.Throttled(fetched.retryAfterMs)
             }
         }
         return FrontResult.Missing
+    }
+
+    private fun fetchBudget(
+        operation: String,
+        url: String,
+        cancelled: () -> Boolean,
+        slot: AtomicReference<HttpURLConnection?>?,
+    ): LogoFetch {
+        var last = LogoFetch(0, "", ByteArray(0), "", true, "IOException")
+        for (attempt in 0 until NetworkRetry.MaxAttempts) {
+            if (cancelled()) {
+                return LogoFetch(0, "", ByteArray(0), "", false, "cancelled")
+            }
+            val fetched = pacedFetch(url, cancelled, slot)
+            last = fetched
+            val retry = catalogRetryable(fetched) && attempt + 1 < NetworkRetry.MaxAttempts
+            val reason = fetched.error.ifBlank { "status=${fetched.status}" }
+            DesktopTrace.event(
+                "catalog attempt",
+                "operation=$operation attempt=${attempt + 1}/${NetworkRetry.MaxAttempts} retry=$retry reason=$reason",
+            )
+            if (!retry) {
+                return fetched
+            }
+            val wait = NetworkRetry.waitMs(
+                HttpStatusException(fetched.status, fetched.retryAfterMs.takeIf { it > 0L }),
+                attempt,
+            )
+            pause(wait)
+        }
+        DesktopTrace.event("catalog attempt", "operation=$operation result=failed attempts=${NetworkRetry.MaxAttempts}")
+        return last
     }
 
     private fun pacedFetch(
@@ -653,6 +670,16 @@ private val catalogJson = Json { ignoreUnknownKeys = true }
 
 private const val SEARCH_LIMIT = 25
 private const val MAX_RELEASE_TRIES = 4
+private fun catalogRetryable(fetched: LogoFetch): Boolean {
+    if (fetched.error == "cancelled" || fetched.error == "too-large" || fetched.error == "rejected-scheme") {
+        return false
+    }
+    if (fetched.error == "throttled" || fetched.transient) {
+        return true
+    }
+    return fetched.status !in 200..299
+}
+
 private const val PACE_MS = 1_100L
 private const val IMMEDIATE_RETRY_MS = 5_000L
 private const val MIN_THROTTLE_COOLDOWN_MS = 5_000L

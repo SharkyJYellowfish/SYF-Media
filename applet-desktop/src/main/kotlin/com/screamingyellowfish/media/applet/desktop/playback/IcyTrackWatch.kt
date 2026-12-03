@@ -3,6 +3,7 @@ package com.screamingyellowfish.media.applet.desktop.playback
 import com.screamingyellowfish.media.applet.desktop.DesktopTrace
 import com.screamingyellowfish.media.applet.desktop.icyStreamTitle
 import com.screamingyellowfish.media.applet.desktop.icyStreamUrl
+import com.screamingyellowfish.media.applet.desktop.radio.NetworkRetry
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URI
@@ -59,77 +60,132 @@ internal class IcyTrackWatch(
     }
 
     private fun read(url: String, generation: Long) {
-        val open = URI(url).toURL().openConnection() as? HttpURLConnection ?: return
-        open.setRequestProperty("User-Agent", "SYF-Media-Desktop/1.0")
-        open.setRequestProperty("Icy-MetaData", "1")
-        open.connectTimeout = 8_000
-        open.readTimeout = 8_000
-        open.instanceFollowRedirects = true
-        val accepted = synchronized(lock) {
-            if (this.generation != generation) {
-                false
-            } else {
-                connection = open
-                true
-            }
-        }
-        if (!accepted) {
-            open.disconnect()
-            return
-        }
-        try {
-            val interval = open.getHeaderField("icy-metaint")?.toIntOrNull()
-            if (interval == null || interval <= 0) {
-                DesktopTrace.event("playback icy", "result=no-metaint")
+        var reason = "open"
+        for (attempt in 0 until NetworkRetry.MaxAttempts) {
+            if (!still(generation)) {
                 return
             }
-            val input = open.inputStream
-            while (still(generation)) {
-                if (!discard(input, interval, generation)) {
+            DesktopTrace.event("playback icy", "attempt=${attempt + 1}/${NetworkRetry.MaxAttempts}")
+            val open = try {
+                URI(url).toURL().openConnection() as? HttpURLConnection
+            } catch (ex: Exception) {
+                reason = ex.javaClass.simpleName
+                null
+            }
+            if (open == null) {
+                if (!retryIcy(attempt, generation, reason)) {
                     return
                 }
-                val length = input.read()
-                if (length < 0 || !still(generation)) {
-                    return
+                continue
+            }
+            open.setRequestProperty("User-Agent", "SYF-Media-Desktop/1.0")
+            open.setRequestProperty("Icy-MetaData", "1")
+            open.connectTimeout = 8_000
+            open.readTimeout = 8_000
+            open.instanceFollowRedirects = true
+            val accepted = synchronized(lock) {
+                if (this.generation != generation) {
+                    false
+                } else {
+                    connection = open
+                    true
                 }
-                val size = length * 16
-                if (size == 0) {
-                    continue
-                }
-                val bytes = ByteArray(size)
-                if (!readFully(input, bytes, generation)) {
-                    return
-                }
-                val block = bytes.toString(Charsets.UTF_8)
-                val title = icyStreamTitle(block) ?: continue
-                val artwork = icyStreamUrl(block).orEmpty()
-                val signature = title + "\n" + artwork
-                val changed = synchronized(lock) {
-                    if (this.generation != generation || signature == lastText) {
-                        false
-                    } else {
-                        lastText = signature
-                        true
-                    }
-                }
-                if (changed) {
+            }
+            if (!accepted) {
+                open.disconnect()
+                return
+            }
+            try {
+                val interval = open.getHeaderField("icy-metaint")?.toIntOrNull()
+                if (interval == null || interval <= 0) {
                     DesktopTrace.event(
                         "playback icy",
-                        "result=updated artwork=${if (artwork.isBlank()) 0 else 1}",
+                        "result=no-metaint attempt=${attempt + 1}/${NetworkRetry.MaxAttempts}",
                     )
-                    onTrack(generation, title, artwork)
+                    return
+                }
+                val input = open.inputStream
+                while (still(generation)) {
+                    if (!discard(input, interval, generation)) {
+                        DesktopTrace.event("playback icy", "result=closed attempt=${attempt + 1}/${NetworkRetry.MaxAttempts}")
+                        return
+                    }
+                    val length = input.read()
+                    if (length < 0 || !still(generation)) {
+                        DesktopTrace.event("playback icy", "result=closed attempt=${attempt + 1}/${NetworkRetry.MaxAttempts}")
+                        return
+                    }
+                    val size = length * 16
+                    if (size == 0) {
+                        continue
+                    }
+                    val bytes = ByteArray(size)
+                    if (!readFully(input, bytes, generation)) {
+                        DesktopTrace.event("playback icy", "result=closed attempt=${attempt + 1}/${NetworkRetry.MaxAttempts}")
+                        return
+                    }
+                    val block = bytes.toString(Charsets.UTF_8)
+                    val title = icyStreamTitle(block) ?: continue
+                    val artwork = icyStreamUrl(block).orEmpty()
+                    val signature = title + "\n" + artwork
+                    val changed = synchronized(lock) {
+                        if (this.generation != generation || signature == lastText) {
+                            false
+                        } else {
+                            lastText = signature
+                            true
+                        }
+                    }
+                    if (changed) {
+                        DesktopTrace.event(
+                            "playback icy",
+                            "result=updated artwork=${if (artwork.isBlank()) 0 else 1}",
+                        )
+                        onTrack(generation, title, artwork)
+                    }
+                }
+                return
+            } catch (ex: Throwable) {
+                reason = ex.javaClass.simpleName
+                if (!retryIcy(attempt, generation, reason)) {
+                    return
+                }
+            } finally {
+                try {
+                    open.disconnect()
+                } catch (_: Exception) {
+                }
+                synchronized(lock) {
+                    if (connection === open) {
+                        connection = null
+                    }
                 }
             }
-        } catch (ex: Throwable) {
-            if (still(generation)) {
-                DesktopTrace.event("playback icy", "result=io error=${ex.javaClass.simpleName}")
-            }
-        } finally {
-            try {
-                open.disconnect()
-            } catch (_: Exception) {
-            }
         }
+    }
+
+    private fun retryIcy(attempt: Int, generation: Long, reason: String): Boolean {
+        if (!still(generation)) {
+            return false
+        }
+        if (attempt + 1 >= NetworkRetry.MaxAttempts) {
+            DesktopTrace.event(
+                "playback icy",
+                "result=failed attempts=${NetworkRetry.MaxAttempts} reason=$reason",
+            )
+            return false
+        }
+        DesktopTrace.event(
+            "playback icy",
+            "result=retry attempt=${attempt + 1}/${NetworkRetry.MaxAttempts} reason=$reason",
+        )
+        try {
+            Thread.sleep(NetworkRetry.delayMs(attempt))
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            return false
+        }
+        return still(generation)
     }
 
     private fun still(generation: Long): Boolean {

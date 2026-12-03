@@ -117,7 +117,7 @@ class RadioBrowserDirectoryTest {
             assertEquals(503, ex.status)
         }
         assertEquals(NetworkRetry.MaxAttempts, opens.get())
-        assertEquals(2, sleeps.size)
+        assertEquals(NetworkRetry.MaxAttempts - 1, sleeps.size)
     }
 
     @Test
@@ -159,7 +159,7 @@ class RadioBrowserDirectoryTest {
     }
 
     @Test
-    fun doesNotRetryHttp404() {
+    fun retriesHttp404WithinTheSharedAttemptBudget() {
         val opens = AtomicInteger(0)
         val directory = RadioBrowserDirectory(
             trace = { _, _ -> },
@@ -168,14 +168,14 @@ class RadioBrowserDirectoryTest {
                 opens.incrementAndGet()
                 stub(404, "missing")
             },
-            sleeper = { error("should not sleep") },
+            sleeper = {},
         )
         try {
             directory.fetchPage("GB", 0, 8) { false }
         } catch (ex: HttpStatusException) {
             assertEquals(404, ex.status)
         }
-        assertEquals(1, opens.get())
+        assertEquals(NetworkRetry.MaxAttempts, opens.get())
     }
 
     private fun stub(status: Int, body: String, retryAfter: String? = null): HttpURLConnection {

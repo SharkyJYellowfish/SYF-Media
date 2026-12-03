@@ -3,14 +3,21 @@ package com.screamingyellowfish.media.applet.desktop
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.drag
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -24,6 +31,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -33,6 +41,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -46,6 +55,11 @@ import kotlin.math.sin
 
 private val PlayingInk = Color(0xFFF3F3F3)
 private val PlayingRule = Color(0xFFE6E6E6)
+private val VolumeCyan = Color(0xFF3DDCFF)
+private val VolumeTrack = Color(0xFF5A5A5A)
+private val TransportIconWidth = 36.dp
+private val TransportIconHeight = 28.dp
+private val VolumeSliderWidth = 180.dp
 
 /**
  * Approved station-playing arrangement on the existing 655×306 surface.
@@ -68,6 +82,14 @@ internal fun StationPlaying(screen: AppScreen.StationDetail, presenter: WebRadio
         trackSong = presenter.playback.trackSong,
         catalogLookup = true,
         onBack = { presenter.back() },
+        onRetry = { presenter.retryConnection() },
+        onList = { presenter.showOriginatingList() },
+        onPrevious = { presenter.previousStation() },
+        onNext = { presenter.nextStation() },
+        muted = presenter.playback.muted,
+        onMute = { presenter.toggleMute() },
+        volume = presenter.playback.volume,
+        onVolume = { presenter.setVolume(it) },
     )
 }
 
@@ -86,6 +108,14 @@ internal fun StationPlayingContent(
     trackArtist: String = "",
     trackSong: String = "",
     catalogLookup: Boolean = false,
+    onRetry: () -> Unit = {},
+    onList: () -> Unit = {},
+    onPrevious: () -> Unit = {},
+    onNext: () -> Unit = {},
+    muted: Boolean = false,
+    onMute: () -> Unit = {},
+    volume: Int = 100,
+    onVolume: (Int) -> Unit = {},
 ) {
     NowPlayingHeader(onBack)
     Row(
@@ -125,21 +155,47 @@ internal fun StationPlayingContent(
                 )
             }
             Row(
-                modifier = Modifier.padding(top = 6.dp).fillMaxWidth(),
+                modifier = Modifier
+                    .padding(top = 6.dp)
+                    .fillMaxWidth()
+                    .then(if (status is PlaybackStatus.Failed && status.connectionTimeout) Modifier.height(IntrinsicSize.Min) else Modifier),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                PlaybackIndicator(
-                    playing = status is PlaybackStatus.Playing,
-                    alignStart = true,
-                    modifier = Modifier.size(18.dp, 14.dp),
-                )
+                val connecting = status is PlaybackStatus.Opening || status is PlaybackStatus.Reconnecting
+                val timedOut = status is PlaybackStatus.Failed && status.connectionTimeout
+                if (timedOut) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .width(26.dp)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = onRetry,
+                            ),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        PlaybackIndicator(
+                            playing = false,
+                            alignStart = true,
+                            modifier = Modifier.padding(end = 8.dp).size(18.dp, 14.dp),
+                        )
+                    }
+                } else {
+                    PlaybackIndicator(
+                        playing = status is PlaybackStatus.Playing,
+                        connecting = connecting,
+                        alignStart = true,
+                        modifier = Modifier.size(18.dp, 14.dp),
+                    )
+                }
                 Text(
                     text = playbackStatusText(status, secondsRemaining),
                     color = PlayingInk,
                     fontSize = 15.sp,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(start = 8.dp).weight(1f),
+                    modifier = Modifier.padding(start = if (timedOut) 0.dp else 8.dp).weight(1f),
                 )
             }
         }
@@ -161,12 +217,19 @@ internal fun StationPlayingContent(
             .size(HeaderMetrics.Width, 56.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        ListMark()
+        ListMark(onList)
         Spacer(Modifier.weight(1f))
-        TransportMark()
+        TransportMark(muted, onPrevious, onMute, onNext)
         Spacer(Modifier.weight(1f))
         MoreMark()
     }
+    VolumeSlider(
+        level = volume,
+        onLevel = onVolume,
+        modifier = Modifier
+            .offset(HeaderMetrics.OriginX + (HeaderMetrics.Width - VolumeSliderWidth) / 2, 204.dp)
+            .size(VolumeSliderWidth, 32.dp),
+    )
 }
 
 @Composable
@@ -336,8 +399,15 @@ private fun StarMark(modifier: Modifier) {
 }
 
 @Composable
-private fun ListMark() {
-    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(56.dp)) {
+private fun ListMark(onClick: () -> Unit) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier.width(56.dp).clickable(
+            interactionSource = remember { MutableInteractionSource() },
+            indication = null,
+            onClick = onClick,
+        ),
+    ) {
         Canvas(Modifier.size(18.dp, 12.dp)) {
             val stroke = Stroke(width = 1.4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
             val path = Path().apply {
@@ -366,91 +436,211 @@ private fun MoreMark() {
 }
 
 @Composable
-private fun TransportMark() {
+private fun TransportMark(
+    muted: Boolean,
+    onPrevious: () -> Unit,
+    onMute: () -> Unit,
+    onNext: () -> Unit,
+) {
     Row(
         modifier = Modifier
             .height(48.dp)
             .border(1.dp, PlayingRule),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        TransportCell { SkipMark(forward = false) }
-        Box(Modifier.width(1.dp).fillMaxHeight().border(0.dp, PlayingRule))
-        Box(Modifier.width(1.dp).height(48.dp)) {
-            Canvas(Modifier.fillMaxSize()) {
-                drawLine(PlayingRule, Offset(0f, 0f), Offset(0f, size.height), strokeWidth = 1.dp.toPx())
-            }
-        }
-        TransportCell { SpeakerMark() }
-        Box(Modifier.width(1.dp).height(48.dp)) {
-            Canvas(Modifier.fillMaxSize()) {
-                drawLine(PlayingRule, Offset(0f, 0f), Offset(0f, size.height), strokeWidth = 1.dp.toPx())
-            }
-        }
-        TransportCell { SkipMark(forward = true) }
+        TransportCell(onPrevious) { SkipMark(forward = false, Modifier.size(TransportIconWidth, TransportIconHeight)) }
+        TransportDivider()
+        TransportCell(onMute) { SpeakerMark(muted, Modifier.size(TransportIconWidth, TransportIconHeight)) }
+        TransportDivider()
+        TransportCell(onNext) { SkipMark(forward = true, Modifier.size(TransportIconWidth, TransportIconHeight)) }
     }
 }
 
 @Composable
-private fun TransportCell(icon: @Composable () -> Unit) {
-    Box(Modifier.size(72.dp, 48.dp), contentAlignment = Alignment.Center) {
+private fun TransportDivider() {
+    Box(Modifier.width(1.dp).height(48.dp)) {
+        Canvas(Modifier.fillMaxSize()) {
+            drawLine(PlayingRule, Offset(0f, 0f), Offset(0f, size.height), strokeWidth = 1.dp.toPx())
+        }
+    }
+}
+
+@Composable
+private fun TransportCell(onClick: () -> Unit, icon: @Composable () -> Unit) {
+    Box(
+        Modifier.size(72.dp, 48.dp).clickable(
+            interactionSource = remember { MutableInteractionSource() },
+            indication = null,
+            onClick = onClick,
+        ),
+        contentAlignment = Alignment.Center,
+    ) {
         icon()
     }
 }
 
 @Composable
-private fun SkipMark(forward: Boolean) {
-    Canvas(Modifier.size(18.dp, 14.dp)) {
-        val stroke = Stroke(width = 1.4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-        val left = if (forward) size.width * 0.05f else size.width * 0.28f
-        val right = if (forward) size.width * 0.72f else size.width * 0.95f
-        val mid = size.width / 2f
-        val path = Path()
-        if (forward) {
-            path.moveTo(left, size.height * 0.15f)
-            path.lineTo(mid, size.height / 2f)
-            path.lineTo(left, size.height * 0.85f)
-            path.close()
-            path.moveTo(mid, size.height * 0.15f)
-            path.lineTo(right, size.height / 2f)
-            path.lineTo(mid, size.height * 0.85f)
-            path.close()
-        } else {
-            path.moveTo(right, size.height * 0.15f)
-            path.lineTo(mid, size.height / 2f)
-            path.lineTo(right, size.height * 0.85f)
-            path.close()
-            path.moveTo(mid, size.height * 0.15f)
-            path.lineTo(left, size.height / 2f)
-            path.lineTo(mid, size.height * 0.85f)
-            path.close()
+private fun SkipMark(forward: Boolean, modifier: Modifier) {
+    Canvas(modifier) {
+        val top = size.height * 0.08f
+        val bottom = size.height * 0.92f
+        val midY = size.height / 2f
+        val gap = size.width * 0.10f
+        val triW = size.width * 0.28f
+        val barW = 1.5.dp.toPx()
+        val content = triW * 2f + gap * 2f + barW
+        val origin = (size.width - content) / 2f
+        fun triangle(baseX: Float, tipX: Float) {
+            val path = Path().apply {
+                moveTo(baseX, top)
+                lineTo(tipX, midY)
+                lineTo(baseX, bottom)
+                close()
+            }
+            drawPath(path, PlayingInk)
         }
-        drawPath(path, PlayingInk)
-        val barX = if (forward) size.width * 0.9f else size.width * 0.1f
-        drawLine(PlayingInk, Offset(barX, size.height * 0.15f), Offset(barX, size.height * 0.85f), stroke.width, StrokeCap.Butt)
+        if (forward) {
+            triangle(origin, origin + triW)
+            val second = origin + triW + gap
+            triangle(second, second + triW)
+            drawRect(PlayingInk, Offset(second + triW + gap, top), Size(barW, bottom - top))
+        } else {
+            drawRect(PlayingInk, Offset(origin, top), Size(barW, bottom - top))
+            val firstTip = origin + barW + gap
+            triangle(firstTip + triW, firstTip)
+            val secondTip = firstTip + triW + gap
+            triangle(secondTip + triW, secondTip)
+        }
     }
 }
 
 @Composable
-private fun SpeakerMark() {
-    Canvas(Modifier.size(18.dp, 14.dp)) {
-        val stroke = Stroke(width = 1.3.dp.toPx(), cap = StrokeCap.Round)
+private fun SpeakerMark(muted: Boolean, modifier: Modifier) {
+    Canvas(modifier) {
+        val baseLeft = size.width * 0.05f
+        val baseRight = size.width * 0.24f
+        val baseTop = size.height * 0.36f
+        val baseBottom = size.height * 0.64f
+        val mouthX = size.width * 0.48f
+        val mouthTop = size.height * 0.12f
+        val mouthBottom = size.height * 0.88f
         val body = Path().apply {
-            moveTo(size.width * 0.15f, size.height * 0.35f)
-            lineTo(size.width * 0.38f, size.height * 0.35f)
-            lineTo(size.width * 0.58f, size.height * 0.12f)
-            lineTo(size.width * 0.58f, size.height * 0.88f)
-            lineTo(size.width * 0.38f, size.height * 0.65f)
-            lineTo(size.width * 0.15f, size.height * 0.65f)
+            moveTo(baseLeft, baseTop)
+            lineTo(baseRight, baseTop)
+            lineTo(mouthX, mouthTop)
+            lineTo(mouthX, mouthBottom)
+            lineTo(baseRight, baseBottom)
+            lineTo(baseLeft, baseBottom)
             close()
         }
         drawPath(body, PlayingInk)
+        val cy = size.height / 2f
+        if (muted) {
+            drawLine(
+                PlayingInk,
+                Offset(mouthX + size.width * 0.12f, size.height * 0.18f),
+                Offset(size.width * 0.94f, size.height * 0.82f),
+                1.5.dp.toPx(),
+                StrokeCap.Round,
+            )
+            return@Canvas
+        }
+        val wave = Stroke(width = 1.35.dp.toPx(), cap = StrokeCap.Round)
+        val inner = size.width * 0.15f
+        val outer = size.width * 0.34f
+        fun arc(radius: Float) {
+            drawArc(
+                color = PlayingInk,
+                startAngle = -42f,
+                sweepAngle = 84f,
+                useCenter = false,
+                topLeft = Offset(mouthX - radius, cy - radius),
+                size = Size(radius * 2f, radius * 2f),
+                style = wave,
+            )
+        }
+        arc(inner)
+        arc(outer)
+    }
+}
+
+@Composable
+private fun VolumeSlider(level: Int, onLevel: (Int) -> Unit, modifier: Modifier) {
+    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+        MiniSpeaker(loud = false, Modifier.size(10.dp, 8.dp))
+        Box(
+            Modifier
+                .padding(horizontal = 6.dp)
+                .weight(1f)
+                .fillMaxHeight()
+                .volumeInput(onLevel),
+            contentAlignment = Alignment.Center,
+        ) {
+            Canvas(Modifier.fillMaxSize()) {
+                val fraction = level.coerceIn(0, 100) / 100f
+                val trackHeight = 4.dp.toPx()
+                val thumbRadius = 6.dp.toPx()
+                val top = (size.height - trackHeight) / 2f
+                val travel = (size.width - thumbRadius * 2f).coerceAtLeast(1f)
+                val thumbX = thumbRadius + travel * fraction
+                val radius = CornerRadius(trackHeight / 2f)
+                drawRoundRect(VolumeTrack, Offset(0f, top), Size(size.width, trackHeight), radius)
+                drawRoundRect(
+                    VolumeCyan,
+                    Offset(0f, top),
+                    Size(thumbX.coerceAtLeast(trackHeight), trackHeight),
+                    radius,
+                )
+                drawCircle(PlayingInk, thumbRadius, Offset(thumbX, size.height / 2f))
+            }
+        }
+        MiniSpeaker(loud = true, Modifier.size(14.dp, 12.dp))
+    }
+}
+
+private fun Modifier.volumeInput(onLevel: (Int) -> Unit): Modifier {
+    return pointerInput(onLevel) {
+        awaitEachGesture {
+            val down = awaitFirstDown()
+            fun apply(x: Float) {
+                val thumb = 6.dp.toPx()
+                val travel = (size.width - thumb * 2f).coerceAtLeast(1f)
+                val fraction = ((x - thumb) / travel).coerceIn(0f, 1f)
+                onLevel((fraction * 100f).toInt())
+            }
+            apply(down.position.x)
+            drag(down.id) { change ->
+                apply(change.position.x)
+                change.consume()
+            }
+        }
+    }
+}
+
+@Composable
+private fun MiniSpeaker(loud: Boolean, modifier: Modifier) {
+    Canvas(modifier) {
+        val body = Path().apply {
+            moveTo(size.width * 0.08f, size.height * 0.32f)
+            lineTo(size.width * 0.34f, size.height * 0.32f)
+            lineTo(size.width * 0.56f, size.height * 0.08f)
+            lineTo(size.width * 0.56f, size.height * 0.92f)
+            lineTo(size.width * 0.34f, size.height * 0.68f)
+            lineTo(size.width * 0.08f, size.height * 0.68f)
+            close()
+        }
+        drawPath(body, PlayingInk)
+        if (!loud) {
+            return@Canvas
+        }
+        val stroke = Stroke(width = 1.2.dp.toPx(), cap = StrokeCap.Round)
         drawArc(
             color = PlayingInk,
             startAngle = -40f,
             sweepAngle = 80f,
             useCenter = false,
-            topLeft = Offset(size.width * 0.48f, size.height * 0.22f),
-            size = Size(size.width * 0.28f, size.height * 0.56f),
+            topLeft = Offset(size.width * 0.48f, size.height * 0.18f),
+            size = Size(size.width * 0.34f, size.height * 0.64f),
             style = stroke,
         )
     }

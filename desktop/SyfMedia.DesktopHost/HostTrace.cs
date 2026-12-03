@@ -8,7 +8,8 @@ namespace SyfMedia.DesktopHost;
 /// <summary>
 /// Host tracing entry point. Each event is written to Engine Diagnostics, a
 /// session log under local AppData, and OutputDebugStringW. Kotlin stderr is
-/// copied to the pane and file only so ODS is not duplicated.
+/// the applet's only sink; this host forwards those lines to the same three
+/// destinations so Visual Studio sees them while debugging this process.
 /// </summary>
 internal static class HostTrace
 {
@@ -92,7 +93,7 @@ internal static class HostTrace
             return;
         }
 
-        WriteShared(line, outputDebugString: false);
+        WriteShared(Redact(line), outputDebugString: true);
     }
 
     private static void WriteHost(string line)
@@ -103,6 +104,8 @@ internal static class HostTrace
     private static void WriteShared(string line, bool outputDebugString)
     {
         Action<string>? ready;
+        var logFailed = false;
+        var overflow = false;
         lock (Gate)
         {
             try
@@ -112,6 +115,7 @@ internal static class HostTrace
             }
             catch (IOException)
             {
+                logFailed = true;
             }
 
             ready = _lineReady;
@@ -120,6 +124,7 @@ internal static class HostTrace
                 if (Backlog.Count == 400)
                 {
                     Backlog.RemoveAt(0);
+                    overflow = true;
                 }
 
                 Backlog.Add(line);
@@ -131,6 +136,29 @@ internal static class HostTrace
         {
             OutputDebugString(line);
         }
+
+        if (overflow)
+        {
+            const string notice = "diagnostics backlog overflow dropped=1";
+            ready?.Invoke(notice);
+            OutputDebugString(notice);
+        }
+
+        if (logFailed)
+        {
+            const string notice = "diagnostics session log write failed";
+            ready?.Invoke(notice);
+            OutputDebugString(notice);
+        }
+    }
+
+    private static string Redact(string line)
+    {
+        return System.Text.RegularExpressions.Regex.Replace(
+            line,
+            "https?://\\S+",
+            "[url]",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
     }
 
     private static string Format(string source, string message)

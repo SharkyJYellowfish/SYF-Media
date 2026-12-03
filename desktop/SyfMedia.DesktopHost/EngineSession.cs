@@ -14,7 +14,7 @@ namespace SyfMedia.DesktopHost;
 /// </summary>
 internal sealed class EngineSession : IDisposable
 {
-    private static readonly TimeSpan StartupTimeout = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan StartupTimeout = TimeSpan.FromSeconds(120);
     private static readonly TimeSpan StopGracePeriod = TimeSpan.FromSeconds(3);
     private static readonly Encoding Utf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
     private static readonly Regex ReadyLine = new(

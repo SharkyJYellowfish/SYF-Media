@@ -13,7 +13,7 @@ namespace SyfMedia.DesktopHost;
 internal sealed class EngineConnection
 {
     private static readonly TimeSpan ResponseTimeout = TimeSpan.FromSeconds(5);
-    private static readonly TimeSpan EmbedTimeout = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan EmbedTimeout = TimeSpan.FromSeconds(120);
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,

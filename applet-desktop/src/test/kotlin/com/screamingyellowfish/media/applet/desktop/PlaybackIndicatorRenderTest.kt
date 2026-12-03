@@ -67,6 +67,54 @@ class PlaybackIndicatorRenderTest {
         )
     }
 
+    @Test
+    fun connectingTriangleFlashesWithoutMovingTheStatusText() {
+        System.setProperty("skiko.renderApi", "SOFTWARE")
+        val frames = nowPlaying(
+            PlaybackStatus.Opening,
+            listOf(0L, 400_000_000L, 600_000_000L, 1_000_000_000L),
+            "now-playing-flash.png",
+        )
+        val first = statusBand(frames[0])
+        val mid = statusBand(frames[1])
+        val returned = statusBand(frames[3])
+        val textTop = first.top
+        val textBottom = first.bottom
+        assertTrue("connecting starts as a triangle", isLeftAlignedTriangle(crop(frames[0], first)))
+        assertTrue("the triangle is still visible at 400 ms", isLeftAlignedTriangle(crop(frames[1], mid)))
+        assertEquals("the hidden frame keeps the text in place", textOrigin(frames[0], textTop, textBottom), textOrigin(frames[2], textTop, textBottom))
+        assertEquals("the triangle slot has no ink while hidden", 0, inkIn(frames[2], first.left, first.left + 17, textTop, textBottom))
+        assertTrue("the triangle returns after one second", isLeftAlignedTriangle(crop(frames[3], returned)))
+        assertEquals("the status text does not move", first.textLeft, returned.textLeft)
+        val idle = nowPlaying(PlaybackStatus.Idle, listOf(600_000_000L), "now-playing-idle.png").single()
+        val failed = nowPlaying(PlaybackStatus.Failed("Playback failed."), listOf(600_000_000L), "now-playing-failed.png").single()
+        val timedOut = nowPlaying(
+            PlaybackStatus.Failed("Playback failed.", connectionTimeout = true),
+            listOf(0L, 600_000_000L),
+            "now-playing-timeout.png",
+        )
+        assertTrue("idle stays a solid triangle", isLeftAlignedTriangle(crop(idle, statusBand(idle))))
+        assertTrue("another failure stays a solid triangle", isLeftAlignedTriangle(crop(failed, statusBand(failed))))
+        assertTrue("timeout starts as a solid triangle", isLeftAlignedTriangle(crop(timedOut[0], statusBand(timedOut[0]))))
+        assertTrue("timeout does not flash", isLeftAlignedTriangle(crop(timedOut[1], statusBand(timedOut[1]))))
+        assertEquals("timeout keeps the status text put", first.textLeft, statusBand(timedOut[1]).textLeft)
+        val listStopped = frame(playing = false, times = listOf(600_000_000L), name = "indicator-list-solid.png").single()
+        assertTrue("the station list triangle does not flash", isTriangle(listStopped))
+    }
+
+    @Test
+    fun transportIconsFillHalfTheCellAndTheVolumeTrackSitsAboveThem() {
+        System.setProperty("skiko.renderApi", "SOFTWARE")
+        val image = nowPlaying(PlaybackStatus.Playing, listOf(0L), "now-playing-volume.png").single()
+        val previous = inkSpan(image, 230, 285, 244, 282)
+        val mute = inkSpan(image, 310, 350, 244, 282)
+        val next = inkSpan(image, 375, 425, 244, 282)
+        val heights = listOf(previous, mute, next).map { it.second - it.first + 1 }
+        assertTrue("previous, mute, and next graphics are about half the 48 px cell ($heights)", heights.all { it in 22..28 })
+        assertTrue("the volume track is cyan", hasColor(image, 250, 420, 210, 230) { red, green, blue -> green > 160 && blue > 180 && red < 120 })
+        assertEquals("the transport group stays on its row", true, hasColor(image, 220, 450, 234, 240) { red, green, blue -> red > 200 && green > 200 && blue > 200 })
+    }
+
     private fun frame(playing: Boolean, times: List<Long>, name: String): List<java.awt.image.BufferedImage> {
         val scene = ImageComposeScene(width = 18, height = 14, density = Density(1f)) {
             Box(Modifier.size(18.dp, 14.dp)) {
@@ -285,6 +333,29 @@ class PlaybackIndicatorRenderTest {
         return bars == 10
     }
 
+    private fun textOrigin(image: java.awt.image.BufferedImage, top: Int, bottom: Int): Int {
+        for (x in 50 until 220) {
+            for (y in top..bottom) {
+                if (isInk(image, x, y)) {
+                    return x
+                }
+            }
+        }
+        return -1
+    }
+
+    private fun inkIn(image: java.awt.image.BufferedImage, left: Int, right: Int, top: Int, bottom: Int): Int {
+        var count = 0
+        for (x in left..right) {
+            for (y in top..bottom) {
+                if (isInk(image, x, y)) {
+                    count += 1
+                }
+            }
+        }
+        return count
+    }
+
     private fun inkCount(image: java.awt.image.BufferedImage, x: Int): Int {
         var count = 0
         for (y in 0 until image.height) {
@@ -293,6 +364,42 @@ class PlaybackIndicatorRenderTest {
             }
         }
         return count
+    }
+
+    private fun inkSpan(image: java.awt.image.BufferedImage, left: Int, right: Int, top: Int, bottom: Int): Pair<Int, Int> {
+        var first = -1
+        var last = -1
+        for (y in top..bottom) {
+            for (x in left until right) {
+                if (isInk(image, x, y)) {
+                    if (first < 0) {
+                        first = y
+                    }
+                    last = y
+                    break
+                }
+            }
+        }
+        return first to last
+    }
+
+    private fun hasColor(
+        image: java.awt.image.BufferedImage,
+        left: Int,
+        right: Int,
+        top: Int,
+        bottom: Int,
+        match: (Int, Int, Int) -> Boolean,
+    ): Boolean {
+        for (y in top..bottom) {
+            for (x in left until right) {
+                val color = image.getRGB(x, y)
+                if (match(color shr 16 and 0xFF, color shr 8 and 0xFF, color and 0xFF)) {
+                    return true
+                }
+            }
+        }
+        return false
     }
 
     private fun isInk(image: java.awt.image.BufferedImage, x: Int, y: Int): Boolean {
