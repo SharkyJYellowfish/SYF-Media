@@ -79,6 +79,25 @@ class RadioBrowserDirectoryTest {
     }
 
     @Test
+    fun aFreshAttemptDropsRetainedHosts() {
+        val discovers = AtomicInteger(0)
+        val directory = RadioBrowserDirectory(
+            trace = { _, _ -> },
+            discover = {
+                discovers.incrementAndGet()
+                listOf("rb.example")
+            },
+            open = { stub(200, "[]") },
+            sleeper = {},
+        )
+        directory.fetchPage("US", 0, 8) { false }
+        assertEquals(1, discovers.get())
+        directory.prepareFreshAttempt()
+        directory.fetchPage("US", 0, 8) { false }
+        assertEquals(2, discovers.get())
+    }
+
+    @Test
     fun alternateDiscoveredServerIsUsedAfterRetryableFailure() {
         val hosts = mutableListOf<String>()
         val directory = RadioBrowserDirectory(

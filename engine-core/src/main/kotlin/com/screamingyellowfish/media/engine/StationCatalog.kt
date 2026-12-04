@@ -199,6 +199,33 @@ class StationCatalog {
         return applied
     }
 
+    /**
+     * A cancelled batch that is still the current generation must not stay in flight.
+     * A newer generation is left alone.
+     */
+    fun releaseCancelled(generation: Long, countryCode: String) {
+        var notify = false
+        synchronized(lock) {
+            val current = snapshots[countryCode] ?: return
+            if (current.generation != generation || !current.inFlight) {
+                return
+            }
+            snapshots[countryCode] = current.copy(
+                inFlight = false,
+                status = when {
+                    current.status == Status.Error -> Status.Error
+                    current.hasMore -> Status.Idle
+                    current.stations.isEmpty() -> Status.Idle
+                    else -> Status.Complete
+                },
+            )
+            notify = true
+        }
+        if (notify) {
+            notifyListeners()
+        }
+    }
+
     fun wasStale(generation: Long, countryCode: String): Boolean {
         synchronized(lock) {
             return snapshots[countryCode]?.generation != generation
@@ -213,9 +240,6 @@ class StationCatalog {
                 return@synchronized null
             }
             if (!retryFailedBatch && current?.inFlight == true) {
-                return@synchronized null
-            }
-            if (!retryFailedBatch && current?.status == Status.Error) {
                 return@synchronized null
             }
             if (!retryFailedBatch && current?.status == Status.Loading && current.stations.isNotEmpty()) {

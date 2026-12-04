@@ -10,12 +10,14 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -27,12 +29,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.items as lazyItems
+import androidx.compose.foundation.lazy.itemsIndexed as lazyItemsIndexed
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
@@ -42,11 +47,19 @@ import androidx.compose.material.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -58,6 +71,15 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -67,6 +89,7 @@ import com.screamingyellowfish.media.engine.AppScreen
 import com.screamingyellowfish.media.engine.MenuItem
 import com.screamingyellowfish.media.engine.Station
 import com.screamingyellowfish.media.engine.StationCatalog
+import kotlinx.coroutines.launch
 
 private val DisplayBackground = Color(0xFF1C1C1C)
 private val TileBackground = Color(0xFF2A2A2A)
@@ -187,64 +210,189 @@ private fun StationDirectory(screen: AppScreen.StationList, presenter: WebRadioP
     if (snapshot.stations.isNotEmpty()) {
         DesktopTrace.onFirstStationRows(snapshot.countryCode, snapshot.stations.size)
     }
+    val listState = presenter.stationListState(screen.countryCode)
+    var sort by remember { mutableStateOf(StationListSort.Az) }
+    var sortOpen by remember { mutableStateOf(false) }
+    var sortAnchor by remember { mutableStateOf(IntOffset.Zero) }
+    var sortAnchorSize by remember { mutableStateOf(IntSize.Zero) }
+    val characterCursor = remember(screen.countryCode) { StationCharacterCursor() }
+    val stationNames = snapshot.stations.map { it.name }
+    characterCursor.replaceStations(stationNames)
+    val returnIndex = presenter.listReturnIndex(screen.countryCode, snapshot.stations)
+    if (presenter.listReturnPending(screen.countryCode)) {
+        characterCursor.engage()
+    }
+    val visibleName = visibleStationName(listState, stationNames)
+    characterCursor.visibleName = visibleName
+    if (characterCursor.engaged && !characterCursor.held) {
+        characterCursor.followVisible(visibleName)
+    }
+    val shownCharacter = if (characterCursor.held || !characterCursor.engaged) {
+        characterCursor.glyph
+    } else {
+        stationJumpKey(visibleName.orEmpty())?.glyph.orEmpty()
+    }
+    val initialAnchor = characterCursor.initialAnchor()
+    LaunchedEffect(initialAnchor) {
+        val index = initialAnchor ?: return@LaunchedEffect
+        if (characterCursor.engaged) return@LaunchedEffect
+        if (listState.firstVisibleItemIndex == index && listState.firstVisibleItemScrollOffset == 0) {
+            return@LaunchedEffect
+        }
+        characterCursor.programmaticScroll = true
+        try {
+            listState.scrollToItem(index)
+            withFrameNanos { }
+        } finally {
+            characterCursor.programmaticScroll = false
+        }
+    }
+    val density = LocalDensity.current
+    val rowPx = with(density) { StationRowHeight.roundToPx() }
+    val viewportPx = with(density) { StationListViewport.roundToPx() }
+    val statusPx = with(density) { StationStatusLine.roundToPx() }
+    LaunchedEffect(returnIndex, stationNames.size, rowPx, viewportPx, statusPx) {
+        val index = returnIndex ?: return@LaunchedEffect
+        val position = centeredStationScroll(
+            stationIndex = index,
+            rowHeightPx = rowPx,
+            viewportPx = viewportPx,
+            naturalContentPx = stationNames.size * rowPx + statusPx,
+        )
+        if (
+            listState.firstVisibleItemIndex == position.index &&
+            listState.firstVisibleItemScrollOffset == position.offset
+        ) {
+            return@LaunchedEffect
+        }
+        characterCursor.programmaticScroll = true
+        try {
+            listState.scrollToItem(position.index, position.offset)
+            withFrameNanos { }
+        } finally {
+            characterCursor.programmaticScroll = false
+        }
+    }
+    DisposableEffect(sortOpen) {
+        if (!sortOpen) {
+            return@DisposableEffect onDispose { }
+        }
+        presenter.beginStationListGesture()
+        onDispose { presenter.endStationListGesture() }
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .stationListIdle(presenter, listState, characterCursor),
+    ) {
     AppletHeader(
         title = screen.countryName,
         showBack = true,
         showSettings = false,
         onBack = { presenter.back() },
         kind = HeaderKind.StationList,
+        stationSort = {
+            StationSortSelector(
+                label = sort.label,
+                onClick = { sortOpen = !sortOpen },
+                onPlaced = { position, size ->
+                    val next = IntOffset(position.x.toInt(), position.y.toInt())
+                    if (next != sortAnchor) {
+                        sortAnchor = next
+                    }
+                    if (size != sortAnchorSize) {
+                        sortAnchorSize = size
+                    }
+                },
+            )
+        },
     )
-    val listState = presenter.stationListState(screen.countryCode)
-    Row(
+    Box(
         modifier = Modifier
-            .offset(32.dp, 99.dp)
-            .size(591.dp, 184.dp)
-            .stationListIdle(presenter, listState),
+            .offset(32.dp, 78.dp)
+            .size(591.dp, 184.dp),
     ) {
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.weight(1f).fillMaxHeight(),
-            verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(4.dp),
-        ) {
-            when (snapshot.status) {
-                StationCatalog.Status.Loading, StationCatalog.Status.Idle -> if (snapshot.stations.isEmpty()) {
-                    item {
-                        Text("Loading stations…", color = TextPrimary, fontSize = 15.sp)
+        Row(Modifier.fillMaxSize()) {
+            StationNavStrip(
+                character = shownCharacter,
+                jumpTop = Modifier.listEdgeArrow(presenter, characterCursor, listState, toEnd = false),
+                previous = Modifier.characterArrow(presenter, characterCursor, listState, -1),
+                next = Modifier.characterArrow(presenter, characterCursor, listState, 1),
+                jumpBottom = Modifier.listEdgeArrow(presenter, characterCursor, listState, toEnd = true),
+                modifier = Modifier.width(StationNavWidth).fillMaxHeight(),
+            )
+            Spacer(Modifier.width(StationNavGap))
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+                contentPadding = PaddingValues(bottom = StationListTail),
+            ) {
+                when (snapshot.status) {
+                    StationCatalog.Status.Loading, StationCatalog.Status.Idle -> if (snapshot.stations.isEmpty()) {
+                        item {
+                            Text("Loading stations…", color = TextPrimary, fontSize = 15.sp)
+                        }
+                    }
+                    StationCatalog.Status.Error -> if (snapshot.stations.isEmpty()) {
+                        item {
+                            ErrorRow(snapshot.error ?: "Station directory failed.", onRetry = { presenter.retryStations() })
+                        }
+                    }
+                    StationCatalog.Status.Complete -> if (snapshot.stations.isEmpty()) {
+                        item {
+                            Text("No stations found.", color = TextPrimary, fontSize = 15.sp)
+                        }
                     }
                 }
-                StationCatalog.Status.Error -> if (snapshot.stations.isEmpty()) {
+                val playingId = if (presenter.playback.status is PlaybackStatus.Playing) {
+                    presenter.playback.stationId
+                } else {
+                    ""
+                }
+                lazyItemsIndexed(snapshot.stations, key = { _, station -> station.uuid }) { index, station ->
+                    StationRow(
+                        station,
+                        listCountryName = screen.countryName,
+                        playing = station.uuid == playingId,
+                        divider = index < snapshot.stations.lastIndex,
+                        onClick = { presenter.select("station-" + station.uuid) },
+                    )
+                }
+                if (snapshot.stations.isNotEmpty()) {
                     item {
-                        ErrorRow(snapshot.error ?: "Station directory failed.", onRetry = { presenter.retryStations() })
+                        StationStatusRow(snapshot, onRetry = { presenter.retryStations() })
                     }
                 }
-                StationCatalog.Status.Complete -> if (snapshot.stations.isEmpty()) {
-                    item {
-                        Text("No stations found.", color = TextPrimary, fontSize = 15.sp)
-                    }
-                }
             }
-            val playingId = if (presenter.playback.status is PlaybackStatus.Playing) {
-                presenter.playback.stationId
-            } else {
-                ""
-            }
-            lazyItems(snapshot.stations, key = { it.uuid }) { station ->
-                StationRow(
-                    station,
-                    playing = station.uuid == playingId,
-                    onClick = { presenter.select("station-" + station.uuid) },
-                )
-            }
-            if (snapshot.stations.isNotEmpty()) {
-                item {
-                    StationStatusRow(snapshot, onRetry = { presenter.retryStations() })
-                }
-            }
+            VerticalScrollbar(
+                adapter = rememberScrollbarAdapter(listState),
+                modifier = Modifier.fillMaxHeight().width(12.dp).padding(start = 4.dp),
+            )
         }
-        VerticalScrollbar(
-            adapter = rememberScrollbarAdapter(listState),
-            modifier = Modifier.fillMaxHeight().width(12.dp).padding(start = 4.dp),
-        )
+    }
+        if (sortOpen) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        detectTapGestures { sortOpen = false }
+                    },
+            )
+            StationSortMenu(
+                selected = sort,
+                onSelect = { chosen ->
+                    sort = chosen
+                    sortOpen = false
+                },
+                modifier = Modifier.offset {
+                    val menuWidth = SortMenuWidth.roundToPx()
+                    IntOffset(
+                        sortAnchor.x + sortAnchorSize.width - menuWidth,
+                        sortAnchor.y + sortAnchorSize.height,
+                    )
+                },
+            )
+        }
     }
 }
 
@@ -256,14 +404,20 @@ private fun StationDirectory(screen: AppScreen.StationList, presenter: WebRadioP
 private fun Modifier.stationListIdle(
     presenter: WebRadioPresenter,
     listState: LazyListState,
+    characterCursor: StationCharacterCursor,
 ): Modifier {
     val keyboardHeld = remember { intArrayOf(0) }
-    LaunchedEffect(listState) {
+    LaunchedEffect(listState, characterCursor) {
         var held = false
         try {
             snapshotFlow { listState.isScrollInProgress }.collect { active ->
                 if (active && !held) {
+                    if (characterCursor.programmaticScroll) {
+                        return@collect
+                    }
                     held = true
+                    characterCursor.engage()
+                    presenter.clearListReturn()
                     presenter.beginStationListGesture()
                 } else if (!active && held) {
                     held = false
@@ -290,6 +444,8 @@ private fun Modifier.stationListIdle(
                 when (event.type) {
                     KeyEventType.KeyDown -> if (keyboardHeld[0] == 0) {
                         keyboardHeld[0] = 1
+                        characterCursor.engage()
+                        presenter.clearListReturn()
                         presenter.beginStationListGesture()
                     }
                     KeyEventType.KeyUp -> if (keyboardHeld[0] == 1) {
@@ -301,9 +457,10 @@ private fun Modifier.stationListIdle(
             }
             false
         }
-        .pointerInput(presenter) {
+        .pointerInput(presenter, characterCursor) {
             awaitEachGesture {
                 awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                characterCursor.beginListPointer()
                 presenter.beginStationListGesture()
                 try {
                     var pressed = true
@@ -312,6 +469,7 @@ private fun Modifier.stationListIdle(
                         pressed = event.changes.any { it.pressed }
                     }
                 } finally {
+                    characterCursor.endListPointer()
                     presenter.endStationListGesture()
                 }
             }
@@ -335,43 +493,406 @@ private fun StationDetails(screen: AppScreen.StationDetail, presenter: WebRadioP
     StationPlaying(screen, presenter)
 }
 
+/** Local preview only. Choosing a label does not reorder the directory. */
+private enum class StationListSort(val label: String) {
+    Az("A–Z"),
+    Za("Z–A"),
+    Genre("Genre"),
+}
+
+private val StationListSorts = listOf(StationListSort.Az, StationListSort.Za, StationListSort.Genre)
+
+/** Left strip inside the 591×184 list. Five equal cells share the full height. */
+private val StationNavWidth = 64.dp
+private val StationNavGap = 4.dp
+private val StationNavIconSize = 24.dp
+private val StationSortWidth = 112.dp
+private val SortMenuWidth = 140.dp
+private val SortMenuRow = 40.dp
+private val SortCaptionSize = 16.sp
+private val SortSelected = Color(0xFF333333)
+private val NavCharacterSize = 22.sp
+
 @Composable
-private fun StationRow(station: Station, playing: Boolean, onClick: () -> Unit) {
-    val secondary = stationSecondary(station)
+private fun StationSortSelector(
+    label: String,
+    onClick: () -> Unit,
+    onPlaced: (Offset, IntSize) -> Unit,
+) {
     Row(
         modifier = Modifier
-            .fillMaxWidth()
-            .height(48.dp)
-            .background(TileBackground)
-            .border(BorderStroke(1.dp, TileBorder))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 4.dp),
+            .width(StationSortWidth)
+            .fillMaxHeight()
+            .onGloballyPositioned { coordinates ->
+                onPlaced(coordinates.positionInRoot(), coordinates.size)
+            }
+            .pointerInput(onClick) {
+                detectTapGestures { onClick() }
+            },
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
     ) {
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
+        Text(
+            text = label,
+            color = TextPrimary,
+            fontSize = SortCaptionSize,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+        )
+        Spacer(Modifier.width(8.dp))
+        SortCaret(Modifier.size(14.dp))
+    }
+}
+
+@Composable
+private fun SortCaret(modifier: Modifier) {
+    Canvas(modifier) {
+        val stroke = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Miter)
+        val inset = 1.5.dp.toPx()
+        val path = Path().apply {
+            moveTo(inset, size.height * 0.32f)
+            lineTo(size.width / 2f, size.height * 0.72f)
+            lineTo(size.width - inset, size.height * 0.32f)
+        }
+        drawPath(path, TextPrimary, style = stroke)
+    }
+}
+
+@Composable
+private fun StationNavStrip(
+    character: String,
+    jumpTop: Modifier,
+    previous: Modifier,
+    next: Modifier,
+    jumpBottom: Modifier,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        StationNavButton(StationNavMark.JumpTop, Modifier.weight(1f), jumpTop)
+        StationNavButton(StationNavMark.Previous, Modifier.weight(1f), previous)
+        Box(
+            Modifier.fillMaxWidth().weight(1f),
+            contentAlignment = Alignment.Center,
         ) {
             Text(
-                text = station.name,
+                text = character,
                 color = TextPrimary,
-                fontSize = 15.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                fontSize = NavCharacterSize,
+                fontWeight = FontWeight.SemiBold,
+                lineHeight = NavCharacterSize,
+                textAlign = TextAlign.Center,
             )
-            if (secondary.isNotEmpty()) {
+        }
+        StationNavButton(StationNavMark.Next, Modifier.weight(1f), next)
+        StationNavButton(StationNavMark.JumpBottom, Modifier.weight(1f), jumpBottom)
+    }
+}
+
+@Composable
+private fun StationNavButton(mark: StationNavMark, modifier: Modifier, gestures: Modifier) {
+    Box(
+        modifier.fillMaxWidth().then(gestures),
+        contentAlignment = Alignment.Center,
+    ) {
+        StationNavIcon(mark, Modifier.size(StationNavIconSize))
+    }
+}
+
+@Composable
+private fun Modifier.characterArrow(
+    presenter: WebRadioPresenter,
+    cursor: StationCharacterCursor,
+    listState: LazyListState,
+    direction: Int,
+): Modifier {
+    val scope = rememberCoroutineScope()
+    return pointerInput(cursor, listState, direction) {
+        awaitEachGesture {
+            awaitFirstDown()
+            presenter.clearListReturn()
+            cursor.press(direction)
+            val ticks = scope.launch { repeatCharacterHold { cursor.repeat() } }
+            var commit = false
+            try {
+                commit = waitForUpOrCancellation() != null
+            } finally {
+                ticks.cancel()
+                if (commit) {
+                    val index = cursor.release()
+                    if (index != null) {
+                        scope.launch {
+                            try {
+                                listState.scrollToItem(index)
+                            } finally {
+                                cursor.settle()
+                            }
+                        }
+                    } else {
+                        cursor.settle()
+                    }
+                } else {
+                    cursor.cancel()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Modifier.listEdgeArrow(
+    presenter: WebRadioPresenter,
+    cursor: StationCharacterCursor,
+    listState: LazyListState,
+    toEnd: Boolean,
+): Modifier {
+    val scope = rememberCoroutineScope()
+    return pointerInput(cursor, listState, toEnd) {
+        awaitEachGesture {
+            awaitFirstDown()
+            presenter.clearListReturn()
+            val index = cursor.beginEdge(
+                toEnd,
+                listState.firstVisibleItemIndex,
+                listState.firstVisibleItemScrollOffset,
+            )
+            if (index == null) return@awaitEachGesture
+            val released = waitForUpOrCancellation() != null
+            if (!released) {
+                cursor.cancelEdge()
+                return@awaitEachGesture
+            }
+            scope.launch {
+                try {
+                    listState.scrollToItem(index)
+                } finally {
+                    cursor.finishEdgeScroll()
+                }
+            }
+        }
+    }
+}
+
+private fun visibleStationName(listState: LazyListState, names: List<String>): String? {
+    if (names.isEmpty()) return null
+    return names.getOrNull(listState.firstVisibleItemIndex) ?: names.last()
+}
+
+@Composable
+private fun StationSortMenu(
+    selected: StationListSort,
+    onSelect: (StationListSort) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier
+            .width(SortMenuWidth)
+            .border(1.dp, TileBorder)
+            .background(TileBackground),
+    ) {
+        StationListSorts.forEach { option ->
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(SortMenuRow)
+                    .background(if (option == selected) SortSelected else Color.Transparent)
+                    .pointerInput(option) {
+                        detectTapGestures { onSelect(option) }
+                    }
+                    .padding(horizontal = 14.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
                 Text(
-                    text = secondary,
-                    color = TextMuted,
-                    fontSize = 12.sp,
+                    option.label,
+                    color = TextPrimary,
+                    fontSize = SortCaptionSize,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
+    }
+}
+
+private enum class StationNavMark { JumpTop, Previous, Next, JumpBottom }
+
+@Composable
+private fun StationNavIcon(mark: StationNavMark, modifier: Modifier) {
+    Canvas(modifier) {
+        val strokeWidth = 2.dp.toPx()
+        val stroke = Stroke(width = strokeWidth, cap = StrokeCap.Round, join = StrokeJoin.Miter)
+        val midX = size.width / 2f
+        val chevronWidth = 16.dp.toPx()
+        val chevronHeight = 8.dp.toPx()
+        val gap = 3.dp.toPx()
+        fun chevron(up: Boolean, centerY: Float) {
+            val top = centerY - chevronHeight / 2f
+            val bottom = centerY + chevronHeight / 2f
+            val path = Path().apply {
+                moveTo(midX - chevronWidth / 2f, if (up) bottom else top)
+                lineTo(midX, if (up) top else bottom)
+                lineTo(midX + chevronWidth / 2f, if (up) bottom else top)
+            }
+            drawPath(path, TextPrimary, style = stroke)
+        }
+        fun bar(centerY: Float) {
+            drawLine(
+                TextPrimary,
+                Offset(midX - chevronWidth / 2f, centerY),
+                Offset(midX + chevronWidth / 2f, centerY),
+                strokeWidth,
+                StrokeCap.Round,
+            )
+        }
+        when (mark) {
+            StationNavMark.Previous -> chevron(up = true, centerY = size.height / 2f)
+            StationNavMark.Next -> chevron(up = false, centerY = size.height / 2f)
+            StationNavMark.JumpTop, StationNavMark.JumpBottom -> {
+                val groupHeight = strokeWidth + gap + chevronHeight
+                val groupTop = (size.height - groupHeight) / 2f
+                val barCenter = groupTop + strokeWidth / 2f
+                val chevronCenter = groupTop + strokeWidth + gap + chevronHeight / 2f
+                val up = mark == StationNavMark.JumpTop
+                bar(if (up) barCenter else size.height - barCenter)
+                chevron(up, if (up) chevronCenter else size.height - chevronCenter)
+            }
+        }
+    }
+}
+
+@Composable
+private fun StationRow(
+    station: Station,
+    listCountryName: String,
+    playing: Boolean,
+    divider: Boolean,
+    onClick: () -> Unit,
+) {
+    val country = station.country.ifBlank { listCountryName }
+    val secondary = stationListSecondary(country, station.language, station.tags)
+    val badge = stationListBadge(station.tags)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(StationRowHeight)
+            .drawBehind {
+                if (divider) {
+                    drawLine(
+                        Divider,
+                        Offset(0f, size.height - 0.5f),
+                        Offset(size.width, size.height - 0.5f),
+                        strokeWidth = 1.dp.toPx(),
+                    )
+                }
+            }
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(StationLogoSize), contentAlignment = Alignment.Center) {
+            StationListLogo(station)
+        }
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = station.name,
+                color = TextPrimary,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+                lineHeight = 18.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = secondary.ifEmpty { " " },
+                color = ListSecondary,
+                fontSize = 13.sp,
+                lineHeight = 15.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Text(
+            text = badge,
+            color = TextPrimary,
+            fontSize = 12.sp,
+            lineHeight = 14.sp,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.End,
+            modifier = Modifier
+                .padding(start = 8.dp)
+                .width(StationBadgeWidth),
+        )
         PlaybackIndicator(playing, Modifier.padding(start = 8.dp).size(18.dp, 14.dp))
     }
 }
+
+/** Same 40 dp cell whether the logo is cached, still loading, or missing. */
+@Composable
+private fun StationListLogo(station: Station) {
+    val request = StationLogoRequest(station.uuid, station.name, station.faviconUrl, station.homepage)
+    var image by remember(request) { mutableStateOf(stationListLogos.cached(request)) }
+    DisposableEffect(request) {
+        val stop = if (stationListLogos.cached(request) != null) {
+            image = stationListLogos.cached(request)
+            ({ })
+        } else {
+            stationListLogos.load(request) { image = it }
+        }
+        onDispose { stop() }
+    }
+    val mark = station.name.trim().firstOrNull()?.uppercaseChar()?.toString().orEmpty()
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(LogoFallback),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (mark.isNotEmpty()) {
+            Text(text = mark, color = TextMuted, fontSize = 14.sp)
+        }
+        val current = image
+        if (current != null) {
+            Image(
+                bitmap = current,
+                contentDescription = null,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Fit,
+            )
+        }
+    }
+}
+
+private val StationRowHeight = 46.dp
+private val StationListViewport = 184.dp
+private val StationListTail = StationListViewport - StationRowHeight
+
+/** The status line under the last station. It is real content. The tail padding is not. */
+private val StationStatusLine = 16.dp
+
+internal data class StationListScroll(val index: Int, val offset: Int)
+
+/**
+ * Place [stationIndex] in the vertical center of the viewport.
+ * The scroll stops at the real rows and status line, so the ends do not run into the tail padding.
+ */
+internal fun centeredStationScroll(
+    stationIndex: Int,
+    rowHeightPx: Int,
+    viewportPx: Int,
+    naturalContentPx: Int,
+): StationListScroll {
+    if (stationIndex < 0 || rowHeightPx <= 0 || viewportPx <= 0) {
+        return StationListScroll(0, 0)
+    }
+    val desired = stationIndex * rowHeightPx - (viewportPx - rowHeightPx) / 2
+    val maxScroll = (naturalContentPx - viewportPx).coerceAtLeast(0)
+    val scroll = desired.coerceIn(0, maxScroll)
+    return StationListScroll(scroll / rowHeightPx, scroll % rowHeightPx)
+}
+private val StationLogoSize = 40.dp
+private val StationBadgeWidth = 88.dp
+private val LogoFallback = Color(0xFF2A2A2A)
+private val ListSecondary = Color(0xFFD0D0D0)
 
 /**
  * Fixed slot. Playing draws five bars. Connecting flashes the play triangle
@@ -484,17 +1005,6 @@ private fun ErrorRow(message: String, onRetry: () -> Unit) {
             Text("Retry", color = Accent, fontSize = 15.sp)
         }
     }
-}
-
-private fun stationSecondary(station: Station): String {
-    val parts = mutableListOf<String>()
-    if (station.codec.isNotEmpty()) {
-        parts += station.codec
-    }
-    if (station.bitrate > 0) {
-        parts += "${station.bitrate} kbps"
-    }
-    return parts.joinToString(" · ")
 }
 
 @Composable

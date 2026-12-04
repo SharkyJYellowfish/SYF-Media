@@ -3,10 +3,32 @@ package com.screamingyellowfish.media.applet.desktop
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.Executor
 
 class StationDisplayTextTest {
+    @Test
+    fun stationListUsesCountryLanguageAndTagsAndOmitsGaps() {
+        assertEquals(
+            "United States · English · Pop general, 80s",
+            stationListSecondary("United States", "english", "90s, Pop general, 80s"),
+        )
+        assertEquals("90s", stationListBadge("90s, Pop general, 80s"))
+        assertEquals("2000s", stationListBadge("news, 2000s, pop"))
+        assertEquals("Pop general", stationListBadge("Pop general, news"))
+        assertEquals("", stationListBadge(" , "))
+        assertEquals("Belgium", stationListSecondary("Belgium", "", " , "))
+        assertEquals("German", stationListSecondary("", "german", "classical"))
+        assertEquals("bbc world service", stationListBadge("bbc world service"))
+        assertEquals(
+            "United States · English",
+            stationListSecondary("United States", "english, english", "bbc world service"),
+        )
+        assertEquals("English, German", readableLanguageList("english, English, german"))
+        assertEquals("The United States Of America", readableDirectoryName("The United States Of America"))
+    }
+
     @Test
     fun prefersSeparateArtistAndTitleAndKeepsCombinedTextWhole() {
         assertEquals("Ada Vega - Glass Hour", streamNowPlaying("Ada Vega", "Glass Hour", "something else"))
@@ -106,6 +128,97 @@ class StationArtworkTest {
         assertNull(decodeStationLogo("<svg xmlns=\"http://www.w3.org/2000/svg\"/>".toByteArray()))
         val ico = icoWithPng(png)
         assertNotNull(decodeStationLogo(ico, "site-icon"))
+    }
+}
+
+class StationListLogoLoaderTest {
+    @Test
+    fun scrollingBackReusesTheDecodedLogoWithoutAnotherFetch() {
+        val queued = mutableListOf<Runnable>()
+        var fetches = 0
+        var decodes = 0
+        val loader = loader(queued, { request, cancelled, _ ->
+            fetches++
+            if (cancelled()) {
+                null
+            } else {
+                ResolvedLogo(request.uuid.toByteArray(), "directory")
+            }
+        }, { bytes, _ ->
+            decodes++
+            String(bytes)
+        })
+        val seen = mutableListOf<String?>()
+        val station = logoRequest("http://example.invalid/a")
+        val other = StationLogoRequest("other", "Other", station.faviconUrl, "")
+        val first = loader.load(station) { seen += it }
+        loader.load(station) { seen += it }
+        assertEquals(1, queued.size)
+        queued.removeAt(0).run()
+        assertEquals(listOf("station", "station"), seen)
+        assertEquals(1, fetches)
+        assertEquals(1, decodes)
+        first()
+        loader.load(station) { seen += it }
+        assertTrue(queued.isEmpty())
+        assertEquals(1, fetches)
+        assertEquals(1, decodes)
+        assertEquals("station", loader.cached(station))
+        loader.load(other) { seen += it }
+        queued.removeAt(0).run()
+        assertEquals(2, fetches)
+        assertEquals("other", loader.cached(other))
+    }
+
+    @Test
+    fun leavingTheRowDoesNotCancelAndAFailureIsTriedAgain() {
+        val queued = mutableListOf<Runnable>()
+        var fetches = 0
+        val loader = loader(queued, { _, _, _ ->
+            fetches++
+            ResolvedLogo("ok".toByteArray(), "directory")
+        }, { bytes, _ -> String(bytes) })
+        val station = logoRequest("http://example.invalid/a")
+        val stop = loader.load(station) { }
+        stop()
+        queued.removeAt(0).run()
+        assertEquals("ok", loader.cached(station))
+        loader.load(station) { }
+        assertTrue(queued.isEmpty())
+        assertEquals(1, fetches)
+
+        val missing = StationListLogoLoader(
+            resolve = { _, _, _ -> null },
+            decode = { _, _ -> "unused" },
+            onUi = { it.run() },
+            executor = Executor { queued += it },
+            maxEntries = 2,
+        )
+        val failed = logoRequest("http://example.invalid/missing")
+        missing.load(failed) { }
+        queued.removeAt(0).run()
+        assertEquals(null, missing.cached(failed))
+        missing.load(failed) { }
+        queued.removeAt(0).run()
+        assertEquals(2, missing.resolveCount(failed))
+        missing.store(logoRequest("http://example.invalid/1"), "one")
+        missing.store(logoRequest("http://example.invalid/2"), "two")
+        missing.store(logoRequest("http://example.invalid/3"), "three")
+        assertEquals(null, missing.cached(logoRequest("http://example.invalid/1")))
+        assertEquals("three", missing.cached(logoRequest("http://example.invalid/3")))
+    }
+
+    private fun loader(
+        queued: MutableList<Runnable>,
+        resolve: (StationLogoRequest, () -> Boolean, java.util.concurrent.atomic.AtomicReference<java.net.HttpURLConnection?>) -> ResolvedLogo?,
+        decode: (ByteArray, String) -> String?,
+    ): StationListLogoLoader<String> {
+        return StationListLogoLoader(
+            resolve = resolve,
+            decode = decode,
+            onUi = { it.run() },
+            executor = Executor { queued += it },
+        )
     }
 }
 

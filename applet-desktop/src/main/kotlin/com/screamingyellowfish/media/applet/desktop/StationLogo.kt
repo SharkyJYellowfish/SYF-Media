@@ -74,9 +74,9 @@ internal fun resolveStationLogo(
     }
     val homepage = request.homepage.trim()
     if (homepage.isEmpty()) {
-        if (favicon.isEmpty()) {
-            DesktopTrace.event("playback logo", "result=missing")
-        }
+        val reason = if (favicon.isEmpty()) "no-url" else "no-homepage"
+        val source = if (favicon.isEmpty()) "none" else "site-icon"
+        DesktopTrace.event("playback logo", "result=missing source=$source reason=$reason")
         return null
     }
     val page = fetchReady(homepage, fetch, cancelled, pause) ?: return null
@@ -387,7 +387,7 @@ private fun artworkFetch(
     cancelled: () -> Boolean,
     pause: (Long) -> Unit,
 ): LogoFetch? {
-    return fetchWithAttempts("artwork", url, fetch, cancelled, pause)
+    return fetchWithAttempts("artwork", "track", url, fetch, cancelled, pause)
 }
 
 internal fun logoSignature(request: StationLogoRequest): String {
@@ -405,7 +405,7 @@ private fun fetchLogoImage(
     cancelled: () -> Boolean,
     pause: (Long) -> Unit,
 ): ByteArray? {
-    val result = fetchReady(url, fetch, cancelled, pause) ?: return null
+    val result = fetchReady(url, fetch, cancelled, pause, source) ?: return null
     val image = logoImageBytes(result)
     if (image != null) {
         return image
@@ -419,12 +419,14 @@ private fun fetchReady(
     fetch: (String, () -> Boolean) -> LogoFetch,
     cancelled: () -> Boolean,
     pause: (Long) -> Unit,
+    source: String = "logo",
 ): LogoFetch? {
-    return fetchWithAttempts("logo", url, fetch, cancelled, pause)
+    return fetchWithAttempts("logo", source, url, fetch, cancelled, pause)
 }
 
 private fun fetchWithAttempts(
     operation: String,
+    source: String,
     url: String,
     fetch: (String, () -> Boolean) -> LogoFetch,
     cancelled: () -> Boolean,
@@ -444,7 +446,7 @@ private fun fetchWithAttempts(
         val reason = result.error.ifBlank { "status=${result.status}" }
         DesktopTrace.event(
             "playback $operation",
-            "attempt=${attempt + 1}/${NetworkRetry.MaxAttempts} retry=$retry reason=$reason",
+            "attempt=${attempt + 1}/${NetworkRetry.MaxAttempts} source=$source retry=$retry reason=$reason",
         )
         if (!retry) {
             return result

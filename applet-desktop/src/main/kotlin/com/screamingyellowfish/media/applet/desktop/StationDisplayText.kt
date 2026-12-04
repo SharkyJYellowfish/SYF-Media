@@ -5,11 +5,67 @@ package com.screamingyellowfish.media.applet.desktop
  * The stored text is not rewritten into new genre names.
  */
 internal fun stationGenreLine(tags: String): String {
+    return stationTags(tags).joinToString(", ")
+}
+
+/**
+ * Station-list subtitle: readable country, readable language, then the directory
+ * tags. Empty pieces and their separators are left out. Codec and bitrate are not used.
+ */
+internal fun stationListSecondary(country: String, language: String, tags: String): String {
+    val badge = stationListBadge(tags)
+    val genres = stationTags(tags)
+        .filter { !it.equals(badge, ignoreCase = true) }
+        .joinToString(", ")
+    return listOf(readableDirectoryName(country), readableLanguageList(language), genres)
+        .filter { it.isNotEmpty() }
+        .joinToString(" · ")
+}
+
+/** Readable language names with case-insensitive duplicates removed. Distinct languages stay. */
+internal fun readableLanguageList(value: String): String {
+    val seen = linkedSetOf<String>()
+    val labels = mutableListOf<String>()
+    for (part in value.split(',')) {
+        val label = readableDirectoryName(part)
+        if (label.isNotEmpty() && seen.add(label.lowercase())) {
+            labels += label
+        }
+    }
+    return labels.joinToString(", ")
+}
+
+/**
+ * Right-hand station-list label. The first decade tag wins (`80s`, `90s`, `1960s`, `2000s`).
+ * With no decade, the first tag is used. Spelling stays as the directory sent it.
+ * An empty tag list leaves the label blank.
+ */
+internal fun stationListBadge(tags: String): String {
+    val parts = stationTags(tags)
+    return parts.firstOrNull { DecadeTag.matches(it) } ?: parts.firstOrNull().orEmpty()
+}
+
+private fun stationTags(tags: String): List<String> {
     return tags.split(',')
         .map { it.trim() }
         .filter { it.isNotEmpty() }
-        .joinToString(", ")
 }
+
+/** Title-case a fully lowercase directory name. Mixed-case names stay as sent. */
+internal fun readableDirectoryName(value: String): String {
+    return value.trim()
+        .split(Regex("\\s*,\\s*"))
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .joinToString(", ") { phrase ->
+            phrase.split(' ').joinToString(" ") { word ->
+                if (word.any { it.isUpperCase() }) word
+                else word.replaceFirstChar { it.titlecase() }
+            }
+        }
+}
+
+private val DecadeTag = Regex("(?i)^(?:(?:19|20)\\d0s|\\d0s)$")
 
 /**
  * Stream text for the playing screen. Artist and title are shown together when

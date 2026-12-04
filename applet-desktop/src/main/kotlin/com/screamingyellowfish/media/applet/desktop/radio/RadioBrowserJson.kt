@@ -84,6 +84,8 @@ internal object RadioBrowserJson {
             codec = stringField(body, "codec"),
             bitrate = intField(body, "bitrate"),
             tags = stringField(body, "tags"),
+            country = stringField(body, "country"),
+            language = stringField(body, "language"),
         )
     }
 

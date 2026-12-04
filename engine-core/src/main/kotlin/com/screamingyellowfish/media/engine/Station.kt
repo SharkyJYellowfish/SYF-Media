@@ -16,6 +16,10 @@ data class Station(
     val bitrate: Int,
     /** Radio Browser tags, comma-separated. Empty when the directory omitted them. */
     val tags: String = "",
+    /** Radio Browser country name. Empty when the directory omitted it. */
+    val country: String = "",
+    /** Radio Browser language name. Empty when the directory omitted it. */
+    val language: String = "",
 )
 
 data class StationFetchResult(
@@ -34,6 +38,9 @@ interface StationDirectory {
         limit: Int,
         cancelled: () -> Boolean,
     ): StationFetchResult
+
+    /** Drop operation-specific failure state before a new directory attempt. */
+    fun prepareFreshAttempt() {}
 }
 
 /**

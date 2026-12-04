@@ -117,6 +117,26 @@ class StationLoaderTest {
     }
 
     @Test
+    fun reopeningAFailedCountryLoadsWithoutTheRetryButton() {
+        val catalog = StationCatalog()
+        val calls = AtomicInteger(0)
+        val directory = StationDirectory { _, _, _, _ ->
+            val n = calls.incrementAndGet()
+            if (n == 1) {
+                throw UnknownHostException("de1.api.radio-browser.info")
+            }
+            StationFetchResult("rb.example", listOf(station("kept")), 1)
+        }
+        val loader = StationLoader(catalog, directory, { _, _ -> }, { it.run() })
+        loader.request("DE")
+        waitUntil { catalog.snapshot("DE").status == StationCatalog.Status.Error }
+        loader.request("DE")
+        waitUntil { catalog.snapshot("DE").status == StationCatalog.Status.Complete }
+        assertEquals(listOf("kept"), catalog.snapshot("DE").stations.map { it.uuid })
+        assertEquals(2, calls.get())
+    }
+
+    @Test
     fun countryChangeDropsStaleRows() {
         val catalog = StationCatalog()
         val enteredUs = CountDownLatch(1)

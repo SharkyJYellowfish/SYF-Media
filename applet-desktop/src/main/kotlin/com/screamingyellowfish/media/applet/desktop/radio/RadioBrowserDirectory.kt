@@ -4,6 +4,7 @@ import com.screamingyellowfish.media.engine.StationDirectory
 import com.screamingyellowfish.media.engine.StationFetchResult
 import java.io.IOException
 import java.net.HttpURLConnection
+import java.security.Security
 import java.net.URI
 import java.net.UnknownHostException
 import java.net.URLEncoder
@@ -22,11 +23,28 @@ internal class RadioBrowserDirectory(
     private val open: (URI) -> HttpURLConnection = { uri -> uri.toURL().openConnection() as HttpURLConnection },
     private val sleeper: (Long) -> Unit = { ms -> Thread.sleep(ms) },
 ) : StationDirectory {
+    init {
+        releaseNegativeDnsCache()
+    }
+
     private val lock = Any()
     @Volatile
     private var discovered: List<String> = emptyList()
     @Volatile
     private var working: List<String> = emptyList()
+
+    override fun prepareFreshAttempt() {
+        val cleared = releaseNegativeDnsCache()
+        synchronized(lock) {
+            val hadHosts = discovered.isNotEmpty() || working.isNotEmpty()
+            discovered = emptyList()
+            working = emptyList()
+            trace(
+                "directory failure state reset",
+                "hostsCleared=$hadHosts negativeDnsTtl=0 cacheCleared=$cleared",
+            )
+        }
+    }
 
     override fun fetchPage(
         countryCode: String,
@@ -88,7 +106,7 @@ internal class RadioBrowserDirectory(
                 val wait = NetworkRetry.waitMs(ex, attempt)
                 trace(
                     "directory retry",
-                    "reason=${ex::class.simpleName} delayMs=$wait jvmNegativeDnsCache=unchanged",
+                    "reason=${ex::class.simpleName} delayMs=$wait negativeDnsTtl=0",
                 )
                 sleeper(wait)
             }
@@ -221,6 +239,27 @@ internal class RadioBrowserDirectory(
         } finally {
             connection.disconnect()
         }
+    }
+
+    /**
+     * Failed lookups must not stay cached for the rest of the process.
+     * The security property is read once by the JDK, so also clear the
+     * negative cache when that field is still reachable.
+     */
+    private fun releaseNegativeDnsCache(): Boolean {
+        Security.setProperty("networkaddress.cache.negative.ttl", "0")
+        return runCatching {
+            val address = Class.forName("java.net.InetAddress")
+            val cacheField = address.declaredFields.firstOrNull { it.name == "negativeCache" } ?: return false
+            cacheField.isAccessible = true
+            val cache = cacheField.get(null) ?: return false
+            val mapField = cache.javaClass.declaredFields.firstOrNull { java.util.Map::class.java.isAssignableFrom(it.type) }
+                ?: return false
+            mapField.isAccessible = true
+            val map = mapField.get(cache) as? MutableMap<*, *> ?: return false
+            map.clear()
+            true
+        }.getOrDefault(false)
     }
 
     companion object {

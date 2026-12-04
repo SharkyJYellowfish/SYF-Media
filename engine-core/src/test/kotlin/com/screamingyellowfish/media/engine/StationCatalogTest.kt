@@ -153,6 +153,21 @@ class StationCatalogTest {
     }
 
     @Test
+    fun reopeningAFailedCountryStartsAgainAndKeepsRows() {
+        val catalog = StationCatalog()
+        val first = catalog.start("US")!!
+        catalog.applySuccess(first.generation, "US", eight("keep"), rawCount = 8, requestedLimit = first.limit)
+        val more = catalog.nextBatch("US", first.generation)!!
+        assertTrue(catalog.applyFailure(more.generation, "US", "The station directory could not be reached."))
+        val again = catalog.start("US")
+        assertNotNull(again)
+        assertEquals(8, again!!.offset)
+        assertEquals(8, catalog.snapshot("US").stations.size)
+        assertEquals(StationCatalog.Status.Loading, catalog.snapshot("US").status)
+        assertNull(catalog.snapshot("US").error)
+    }
+
+    @Test
     fun countryChangeRejectsStaleGeneration() {
         val catalog = StationCatalog()
         val us = catalog.start("US")!!

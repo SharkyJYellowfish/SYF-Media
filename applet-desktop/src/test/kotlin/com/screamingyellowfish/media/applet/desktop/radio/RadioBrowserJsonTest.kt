@@ -21,6 +21,8 @@ class RadioBrowserJsonTest {
                 "codec": "MP3",
                 "bitrate": 128,
                 "tags": "jazz",
+                "country": "United States",
+                "language": "english",
                 "unknown_field": true
               }
             ]
@@ -37,6 +39,8 @@ class RadioBrowserJsonTest {
         assertEquals("MP3", station.codec)
         assertEquals(128, station.bitrate)
         assertEquals("jazz", station.tags)
+        assertEquals("United States", station.country)
+        assertEquals("english", station.language)
     }
 
     @Test

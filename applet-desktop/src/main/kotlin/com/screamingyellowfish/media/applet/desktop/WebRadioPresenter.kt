@@ -12,6 +12,7 @@ import com.screamingyellowfish.media.applet.desktop.playback.StationPlayback
 import com.screamingyellowfish.media.applet.desktop.radio.StationLoader
 import com.screamingyellowfish.media.engine.AppScreen
 import com.screamingyellowfish.media.engine.Engine
+import com.screamingyellowfish.media.engine.Station
 import com.screamingyellowfish.media.engine.StationCatalog
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -40,6 +41,8 @@ internal class WebRadioPresenter(
 
     val countryGridState = LazyGridState()
     private val stationListStates = mutableMapOf<String, LazyListState>()
+    private var listReturnCountry = ""
+    private var listReturnUuid = ""
     private var listGestureDepth = 0
     private var listIdleArmed = false
     private var listIdleTicket: RetryTicket? = null
@@ -61,6 +64,7 @@ internal class WebRadioPresenter(
     }
 
     fun select(itemId: String) {
+        clearListReturn()
         val result = engine.select(itemId)
         val detail = result.screen as? AppScreen.StationDetail
         val resumed = result.success &&
@@ -92,6 +96,7 @@ internal class WebRadioPresenter(
     }
 
     fun back() {
+        clearListReturn()
         val result = engine.back()
         DesktopTrace.event("navigation back", "success=${result.success}")
         screen = result.screen
@@ -106,11 +111,37 @@ internal class WebRadioPresenter(
 
     /** The station list that opened the current detail screen. Playback keeps running. */
     fun showOriginatingList() {
+        val detail = screen as? AppScreen.StationDetail
         val result = engine.showStationList()
+        if (result.success && detail != null && detail.stationUuid.isNotEmpty()) {
+            listReturnCountry = detail.countryCode
+            listReturnUuid = detail.stationUuid
+        } else {
+            clearListReturn()
+        }
         DesktopTrace.event("navigation list", "success=${result.success}")
         screen = result.screen
         refreshStations()
         syncListIdle()
+    }
+
+    /** True while List should keep the playing station centered against later batches. */
+    fun listReturnPending(countryCode: String): Boolean {
+        return listReturnCountry == countryCode && listReturnUuid.isNotEmpty()
+    }
+
+    /** Index of the station List is holding, once that row has been loaded. */
+    fun listReturnIndex(countryCode: String, stations: List<Station>): Int? {
+        if (!listReturnPending(countryCode)) {
+            return null
+        }
+        return stations.indexOfFirst { it.uuid == listReturnUuid }.takeIf { it >= 0 }
+    }
+
+    /** The user moved the list. Later batches must not pull it back to the playing station. */
+    fun clearListReturn() {
+        listReturnCountry = ""
+        listReturnUuid = ""
     }
 
     /**

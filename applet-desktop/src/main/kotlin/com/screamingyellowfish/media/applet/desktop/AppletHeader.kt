@@ -173,6 +173,7 @@ internal fun AppletHeader(
     showSettings: Boolean,
     onBack: () -> Unit,
     kind: HeaderKind = HeaderKind.Titled,
+    stationSort: (@Composable () -> Unit)? = null,
 ) {
     if (kind == HeaderKind.OnlineMenu) {
         MockupHeader(onBack)
@@ -212,6 +213,10 @@ internal fun AppletHeader(
         }
         if (kind == HeaderKind.StationList || kind == HeaderKind.OnlineMenu) {
             Box(Modifier.weight(1f))
+        }
+        if (kind == HeaderKind.StationList && stationSort != null) {
+            Divider()
+            stationSort()
         }
         if (showSettings || kind == HeaderKind.StationList || kind == HeaderKind.OnlineMenu) {
             Divider()

@@ -18,7 +18,7 @@ internal class StationLoader(
     private val trace: (String, String) -> Unit,
     private val onUi: (Runnable) -> Unit,
 ) {
-    private val executor = Executors.newSingleThreadExecutor { runnable ->
+    private val executor = Executors.newFixedThreadPool(2) { runnable ->
         Thread(runnable, "station-directory").apply { isDaemon = true }
     }
     private var cancelFlag = AtomicBoolean(false)
@@ -32,11 +32,30 @@ internal class StationLoader(
             trace("directory country change", "from=$previous to=$countryCode")
         }
         activeCountry = countryCode
+        val before = catalog.snapshot(countryCode)
+        val recover = retry || before.status == StationCatalog.Status.Error
+        if (recover) {
+            directory.prepareFreshAttempt()
+        }
         val work = if (retry) {
             catalog.retry(countryCode)
         } else {
             catalog.start(countryCode)
-        } ?: return
+        }
+        if (work == null) {
+            if (recover) {
+                val snap = catalog.snapshot(countryCode)
+                trace(
+                    "directory operation skipped",
+                    "country=$countryCode retry=$retry status=${snap.status} inFlight=${snap.inFlight}",
+                )
+            }
+            return
+        }
+        trace(
+            "directory operation",
+            "country=$countryCode retry=$retry recover=$recover generation=${work.generation} offset=${work.offset}",
+        )
         cancelFlag.set(true)
         inFlight?.cancel(true)
         val token = AtomicBoolean(false)
@@ -51,6 +70,7 @@ internal class StationLoader(
         while (true) {
             val current = work ?: return
             if (token.get()) {
+                catalog.releaseCancelled(current.generation, current.countryCode)
                 trace(
                     "directory cancelled",
                     "country=${current.countryCode} generation=${current.generation} batch=${current.batchNumber}",
@@ -97,6 +117,7 @@ internal class StationLoader(
                 work = catalog.nextBatch(current.countryCode, current.generation)
                 onUi { }
             } catch (_: CancellationException) {
+                catalog.releaseCancelled(current.generation, current.countryCode)
                 val durationMs = (System.nanoTime() - started) / 1_000_000L
                 trace(
                     "directory cancelled",
