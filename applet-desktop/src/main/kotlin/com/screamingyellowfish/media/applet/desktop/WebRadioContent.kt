@@ -227,7 +227,7 @@ private fun StationDirectory(screen: AppScreen.StationList, presenter: WebRadioP
     if (characterCursor.engaged && !characterCursor.held) {
         characterCursor.followVisible(visibleName)
     }
-    val shownCharacter = if (characterCursor.held || !characterCursor.engaged) {
+    val shownCharacter = if (characterCursor.held || !characterCursor.engaged || characterCursor.pinned) {
         characterCursor.glyph
     } else {
         stationJumpKey(visibleName.orEmpty())?.glyph.orEmpty()
@@ -250,14 +250,13 @@ private fun StationDirectory(screen: AppScreen.StationList, presenter: WebRadioP
     val density = LocalDensity.current
     val rowPx = with(density) { StationRowHeight.roundToPx() }
     val viewportPx = with(density) { StationListViewport.roundToPx() }
-    val statusPx = with(density) { StationStatusLine.roundToPx() }
-    LaunchedEffect(returnIndex, stationNames.size, rowPx, viewportPx, statusPx) {
+    LaunchedEffect(returnIndex, stationNames.size, rowPx, viewportPx) {
         val index = returnIndex ?: return@LaunchedEffect
         val position = centeredStationScroll(
             stationIndex = index,
             rowHeightPx = rowPx,
             viewportPx = viewportPx,
-            naturalContentPx = stationNames.size * rowPx + statusPx,
+            naturalContentPx = stationNames.size * rowPx,
         )
         if (
             listState.firstVisibleItemIndex == position.index &&
@@ -268,6 +267,23 @@ private fun StationDirectory(screen: AppScreen.StationList, presenter: WebRadioP
         characterCursor.programmaticScroll = true
         try {
             listState.scrollToItem(position.index, position.offset)
+            withFrameNanos { }
+        } finally {
+            characterCursor.programmaticScroll = false
+        }
+    }
+    LaunchedEffect(characterCursor.endAnchored, stationNames.size, rowPx, viewportPx) {
+        if (!characterCursor.endAnchored) return@LaunchedEffect
+        val target = bottomEdgeScroll(stationNames.size, rowPx, viewportPx)
+        if (
+            listState.firstVisibleItemIndex == target.index &&
+            listState.firstVisibleItemScrollOffset == target.offset
+        ) {
+            return@LaunchedEffect
+        }
+        characterCursor.programmaticScroll = true
+        try {
+            listState.scrollToItem(target.index, target.offset)
             withFrameNanos { }
         } finally {
             characterCursor.programmaticScroll = false
@@ -315,17 +331,22 @@ private fun StationDirectory(screen: AppScreen.StationList, presenter: WebRadioP
         Row(Modifier.fillMaxSize()) {
             StationNavStrip(
                 character = shownCharacter,
-                jumpTop = Modifier.listEdgeArrow(presenter, characterCursor, listState, toEnd = false),
-                previous = Modifier.characterArrow(presenter, characterCursor, listState, -1),
-                next = Modifier.characterArrow(presenter, characterCursor, listState, 1),
-                jumpBottom = Modifier.listEdgeArrow(presenter, characterCursor, listState, toEnd = true),
+                foot = stationStripFoot(snapshot),
+                onFoot = if (snapshot.stations.isNotEmpty() && snapshot.status == StationCatalog.Status.Error) {
+                    { presenter.retryStations() }
+                } else {
+                    null
+                },
+                jumpTop = Modifier.listEdgeArrow(presenter, characterCursor, listState, toEnd = false, rowPx, viewportPx),
+                previous = Modifier.characterArrow(presenter, characterCursor, listState, -1, rowPx, viewportPx),
+                next = Modifier.characterArrow(presenter, characterCursor, listState, 1, rowPx, viewportPx),
+                jumpBottom = Modifier.listEdgeArrow(presenter, characterCursor, listState, toEnd = true, rowPx, viewportPx),
                 modifier = Modifier.width(StationNavWidth).fillMaxHeight(),
             )
             Spacer(Modifier.width(StationNavGap))
             LazyColumn(
                 state = listState,
                 modifier = Modifier.weight(1f).fillMaxHeight(),
-                contentPadding = PaddingValues(bottom = StationListTail),
             ) {
                 when (snapshot.status) {
                     StationCatalog.Status.Loading, StationCatalog.Status.Idle -> if (snapshot.stations.isEmpty()) {
@@ -357,11 +378,6 @@ private fun StationDirectory(screen: AppScreen.StationList, presenter: WebRadioP
                         divider = index < snapshot.stations.lastIndex,
                         onClick = { presenter.select("station-" + station.uuid) },
                     )
-                }
-                if (snapshot.stations.isNotEmpty()) {
-                    item {
-                        StationStatusRow(snapshot, onRetry = { presenter.retryStations() })
-                    }
                 }
             }
             VerticalScrollbar(
@@ -416,6 +432,7 @@ private fun Modifier.stationListIdle(
                         return@collect
                     }
                     held = true
+                    characterCursor.followUserScroll()
                     characterCursor.engage()
                     presenter.clearListReturn()
                     presenter.beginStationListGesture()
@@ -506,6 +523,7 @@ private val StationListSorts = listOf(StationListSort.Az, StationListSort.Za, St
 private val StationNavWidth = 64.dp
 private val StationNavGap = 4.dp
 private val StationNavIconSize = 24.dp
+private val StationNavFoot = 14.dp
 private val StationSortWidth = 112.dp
 private val SortMenuWidth = 140.dp
 private val SortMenuRow = 40.dp
@@ -561,6 +579,8 @@ private fun SortCaret(modifier: Modifier) {
 @Composable
 private fun StationNavStrip(
     character: String,
+    foot: String,
+    onFoot: (() -> Unit)?,
     jumpTop: Modifier,
     previous: Modifier,
     next: Modifier,
@@ -574,17 +594,43 @@ private fun StationNavStrip(
             Modifier.fillMaxWidth().weight(1f),
             contentAlignment = Alignment.Center,
         ) {
+            val compact = character.length > 1
             Text(
                 text = character,
                 color = TextPrimary,
-                fontSize = NavCharacterSize,
+                fontSize = if (compact) 14.sp else NavCharacterSize,
                 fontWeight = FontWeight.SemiBold,
-                lineHeight = NavCharacterSize,
+                lineHeight = if (compact) 16.sp else NavCharacterSize,
                 textAlign = TextAlign.Center,
+                maxLines = 1,
+                softWrap = false,
             )
         }
         StationNavButton(StationNavMark.Next, Modifier.weight(1f), next)
         StationNavButton(StationNavMark.JumpBottom, Modifier.weight(1f), jumpBottom)
+        Text(
+            text = foot,
+            color = if (onFoot != null) Accent else TextMuted,
+            fontSize = 11.sp,
+            lineHeight = 12.sp,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(StationNavFoot)
+                .then(if (onFoot != null) Modifier.clickable(onClick = onFoot) else Modifier),
+        )
+    }
+}
+
+private fun stationStripFoot(snapshot: StationCatalog.Snapshot): String {
+    if (snapshot.stations.isEmpty()) return ""
+    return when (snapshot.status) {
+        StationCatalog.Status.Complete -> "${snapshot.stations.size} stations"
+        StationCatalog.Status.Error -> "Retry"
+        StationCatalog.Status.Loading, StationCatalog.Status.Idle -> "Loading"
     }
 }
 
@@ -604,9 +650,11 @@ private fun Modifier.characterArrow(
     cursor: StationCharacterCursor,
     listState: LazyListState,
     direction: Int,
+    rowPx: Int,
+    viewportPx: Int,
 ): Modifier {
     val scope = rememberCoroutineScope()
-    return pointerInput(cursor, listState, direction) {
+    return pointerInput(cursor, listState, direction, rowPx, viewportPx) {
         awaitEachGesture {
             awaitFirstDown()
             presenter.clearListReturn()
@@ -620,11 +668,15 @@ private fun Modifier.characterArrow(
                 if (commit) {
                     val index = cursor.release()
                     if (index != null) {
+                        val position = clampedStationScroll(index, cursor.names.size, rowPx, viewportPx)
+                        cursor.noteLandedStation(cursor.names.getOrNull(position.index))
+                        cursor.programmaticScroll = true
                         scope.launch {
                             try {
-                                listState.scrollToItem(index)
+                                listState.scrollToItem(position.index, position.offset)
                             } finally {
                                 cursor.settle()
+                                cursor.programmaticScroll = false
                             }
                         }
                     } else {
@@ -644,28 +696,45 @@ private fun Modifier.listEdgeArrow(
     cursor: StationCharacterCursor,
     listState: LazyListState,
     toEnd: Boolean,
+    rowPx: Int,
+    viewportPx: Int,
 ): Modifier {
     val scope = rememberCoroutineScope()
-    return pointerInput(cursor, listState, toEnd) {
+    return pointerInput(cursor, listState, toEnd, rowPx, viewportPx) {
         awaitEachGesture {
             awaitFirstDown()
             presenter.clearListReturn()
-            val index = cursor.beginEdge(
+            val target = cursor.beginEdge(
                 toEnd,
                 listState.firstVisibleItemIndex,
                 listState.firstVisibleItemScrollOffset,
+                rowPx,
+                viewportPx,
             )
-            if (index == null) return@awaitEachGesture
+            if (target == null) {
+                if (toEnd && cursor.names.isNotEmpty() && waitForUpOrCancellation() != null) {
+                    cursor.anchorEnd()
+                }
+                return@awaitEachGesture
+            }
             val released = waitForUpOrCancellation() != null
             if (!released) {
                 cursor.cancelEdge()
                 return@awaitEachGesture
             }
+            if (toEnd) cursor.anchorEnd() else cursor.releaseEndAnchor()
+            cursor.programmaticScroll = true
             scope.launch {
                 try {
-                    listState.scrollToItem(index)
+                    val position = if (toEnd) {
+                        bottomEdgeScroll(cursor.names.size, rowPx, viewportPx)
+                    } else {
+                        target
+                    }
+                    listState.scrollToItem(position.index, position.offset)
                 } finally {
                     cursor.finishEdgeScroll()
+                    cursor.programmaticScroll = false
                 }
             }
         }
@@ -864,16 +933,12 @@ private fun StationListLogo(station: Station) {
 
 private val StationRowHeight = 46.dp
 private val StationListViewport = 184.dp
-private val StationListTail = StationListViewport - StationRowHeight
-
-/** The status line under the last station. It is real content. The tail padding is not. */
-private val StationStatusLine = 16.dp
 
 internal data class StationListScroll(val index: Int, val offset: Int)
 
 /**
  * Place [stationIndex] in the vertical center of the viewport.
- * The scroll stops at the real rows and status line, so the ends do not run into the tail padding.
+ * The scroll stops at the station rows. There is no trailing padding.
  */
 internal fun centeredStationScroll(
     stationIndex: Int,
@@ -1003,21 +1068,6 @@ private fun ErrorRow(message: String, onRetry: () -> Unit) {
             contentAlignment = Alignment.Center,
         ) {
             Text("Retry", color = Accent, fontSize = 15.sp)
-        }
-    }
-}
-
-@Composable
-private fun StationStatusRow(snapshot: StationCatalog.Snapshot, onRetry: () -> Unit) {
-    when (snapshot.status) {
-        StationCatalog.Status.Loading, StationCatalog.Status.Idle -> {
-            Text("Loading stations…", color = TextMuted, fontSize = 12.sp)
-        }
-        StationCatalog.Status.Complete -> {
-            Text("${snapshot.stations.size} stations", color = TextMuted, fontSize = 12.sp)
-        }
-        StationCatalog.Status.Error -> {
-            ErrorRow(snapshot.error ?: "Station directory failed.", onRetry = onRetry)
         }
     }
 }

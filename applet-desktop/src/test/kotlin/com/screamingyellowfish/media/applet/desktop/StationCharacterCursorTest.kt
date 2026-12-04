@@ -47,15 +47,48 @@ class StationCharacterCursorTest {
             "Éclair",
             "中文台",
             "\uFF11FM",
+            "Zulu",
             "   ",
             "",
         )
         val sequence = stationJumpSequence(names).map { it.glyph }
-        assertEquals(listOf("#", "+", "1", "9", "\uFF11", "A", "Z", "É", "中"), sequence)
+        assertEquals(listOf("SPC", "#", "+", "1", "9", "\uFF11", "A", "Z", "É", "中"), sequence)
         assertEquals(1, firstStationIndex(names, stationJumpKey("alpha")!!))
         assertEquals(7, firstStationIndex(names, stationJumpKey("école")!!))
-        assertEquals(-1, stationJumpKey("   ")?.codePoint ?: -1)
+        assertEquals("SPC", stationJumpKey("   ")!!.glyph)
+        assertEquals(null, stationJumpKey(""))
+        assertEquals(null, stationJumpKey("\t"))
         assertTrue(names.contains("   "))
+    }
+
+    @Test
+    fun leadingSpaceIsSpcAndAnUnspacedNameKeepsItsLetter() {
+        assertEquals("SPC", stationJumpKey(" Bruce-Radio")!!.glyph)
+        assertEquals(StationJumpKind.Space, stationJumpKey(" Bruce-Radio")!!.kind)
+        assertEquals("B", stationJumpKey("Bruce-Radio")!!.glyph)
+        assertEquals("#", stationJumpKey("# Hits")!!.glyph)
+        assertEquals("1", stationJumpKey("101 FM")!!.glyph)
+        val names = listOf("!Noise", " Bruce-Radio", "Bruce-Radio", "101 FM")
+        assertEquals(listOf("SPC", "!", "1", "B"), stationJumpSequence(names).map { it.glyph })
+        assertEquals(1, firstStationIndex(names, stationJumpKey(" Bruce-Radio")!!))
+        val cursor = StationCharacterCursor()
+        cursor.replaceStations(names)
+        assertEquals("1", cursor.glyph)
+        cursor.engage()
+        cursor.followVisible("!Noise")
+        assertEquals("!", cursor.glyph)
+        val jumps = mutableListOf<Int>()
+        runBlocking {
+            runCharacterArrow(
+                cursor,
+                direction = -1,
+                repeats = { },
+                awaitRelease = { true },
+                jump = { jumps += it },
+            )
+        }
+        assertEquals(listOf(1), jumps)
+        assertEquals("SPC", cursor.glyph)
     }
 
     @Test
@@ -180,7 +213,7 @@ class StationCharacterCursorTest {
     fun centeredReturnClampsAgainstTheRealRows() {
         val row = 46
         val viewport = 184
-        val natural = 12 * row + 16
+        val natural = 12 * row
         assertEquals(StationListScroll(0, 0), centeredStationScroll(0, row, viewport, natural))
         assertEquals(StationListScroll(4, 23), centeredStationScroll(6, row, viewport, natural))
         val end = centeredStationScroll(11, row, viewport, natural)
@@ -220,34 +253,84 @@ class StationCharacterCursorTest {
     @Test
     fun outerArrowsJumpToTheEndsAndClamp() {
         val cursor = StationCharacterCursor()
-        cursor.replaceStations(listOf("# Hits", "101 FM", "Alpha", "zebra"))
+        cursor.replaceStations(listOf("# Hits", "101 FM", "Alpha", "zebra", "Echo", "Foxtrot", "Golf", "Hotel"))
         assertEquals("1", cursor.glyph)
         cursor.beginListPointer()
-        assertEquals(null, cursor.beginEdge(toEnd = false, visibleIndex = 0, visibleOffset = 0))
+        assertEquals(null, cursor.beginEdge(toEnd = false, visibleIndex = 0, visibleOffset = 0, rowHeightPx = 46, viewportPx = 184))
         cursor.endListPointer()
         assertFalse(cursor.engaged)
         assertEquals("1", cursor.glyph)
 
-        assertEquals(3, cursor.beginEdge(toEnd = true, visibleIndex = 0, visibleOffset = 0))
-        assertEquals("Z", cursor.glyph)
+        assertEquals(StationListScroll(4, 0), cursor.beginEdge(toEnd = true, visibleIndex = 0, visibleOffset = 0, rowHeightPx = 46, viewportPx = 184))
+        assertEquals("E", cursor.glyph)
         assertTrue(cursor.engaged)
         cursor.finishEdgeScroll()
-        assertEquals(3, cursor.beginEdge(toEnd = true, visibleIndex = 3, visibleOffset = 12))
+        assertEquals(StationListScroll(4, 0), cursor.beginEdge(toEnd = true, visibleIndex = 4, visibleOffset = 12, rowHeightPx = 46, viewportPx = 184))
         cursor.finishEdgeScroll()
-        assertEquals(null, cursor.beginEdge(toEnd = true, visibleIndex = 3, visibleOffset = 0))
-        assertEquals("Z", cursor.glyph)
+        assertEquals(null, cursor.beginEdge(toEnd = true, visibleIndex = 4, visibleOffset = 0, rowHeightPx = 46, viewportPx = 184))
+        assertEquals("E", cursor.glyph)
 
-        assertEquals(0, cursor.beginEdge(toEnd = false, visibleIndex = 3, visibleOffset = 0))
+        assertEquals(StationListScroll(0, 0), cursor.beginEdge(toEnd = false, visibleIndex = 4, visibleOffset = 0, rowHeightPx = 46, viewportPx = 184))
         assertEquals("#", cursor.glyph)
         cursor.finishEdgeScroll()
-        assertEquals(null, cursor.beginEdge(toEnd = false, visibleIndex = 0, visibleOffset = 0))
+        assertEquals(null, cursor.beginEdge(toEnd = false, visibleIndex = 0, visibleOffset = 0, rowHeightPx = 46, viewportPx = 184))
+    }
+
+    @Test
+    fun clampedJumpKeepsTheSteppedCharacter() {
+        val cursor = StationCharacterCursor()
+        val names = listOf("# Hits", "101 FM", "90s Gold", "alpha", "Beta Radio", "école", "中文台", "   ", "zebra")
+        cursor.replaceStations(names)
+        cursor.engage()
+        cursor.visibleName = "# Hits"
+        cursor.followVisible("# Hits")
+        repeat(4) {
+            cursor.press(1)
+            val index = cursor.release() ?: error("jump")
+            cursor.settle()
+            cursor.noteLandedStation(names[index])
+            cursor.visibleName = names[index]
+            cursor.followVisible(names[index])
+        }
+        cursor.press(1)
+        cursor.release()
+        cursor.settle()
+        assertEquals("Z", cursor.glyph)
+        cursor.noteLandedStation("école")
+        cursor.visibleName = "école"
+        cursor.followVisible("école")
+        assertEquals("Z", cursor.glyph)
+        cursor.press(-1)
+        assertEquals("B", cursor.glyph)
+        assertEquals(4, cursor.release())
+        cursor.settle()
+
+        cursor.followUserScroll()
+        cursor.followVisible("école")
+        assertEquals("É", cursor.glyph)
+    }
+
+    @Test
+    fun bottomEdgeFillsTheViewportAndAShortListStaysAtTheTop() {
+        assertEquals(StationListScroll(0, 0), bottomEdgeScroll(3, 46, 184))
+        assertEquals(StationListScroll(8, 0), bottomEdgeScroll(12, 46, 184))
+        val angola = bottomEdgeScroll(67, 46, 184)
+        assertEquals(StationListScroll(63, 0), angola)
+        val lastTop = 66 * 46 - (angola.index * 46 + angola.offset)
+        assertEquals(184, lastTop + 46)
+        assertEquals(StationListScroll(2, 0), clampedStationScroll(2, 12, 46, 184))
+        assertEquals(StationListScroll(8, 0), clampedStationScroll(11, 12, 46, 184))
+        val cursor = StationCharacterCursor()
+        cursor.replaceStations(listOf(" Bruce-Radio", "Alpha", "Beta"))
+        assertEquals(null, cursor.beginEdge(toEnd = true, visibleIndex = 0, visibleOffset = 0, rowHeightPx = 46, viewportPx = 184))
+        assertEquals("SPC", stationJumpKey(cursor.names[0])!!.glyph)
     }
 
     @Test
     fun emptyListEdgesDoNothing() {
         val cursor = StationCharacterCursor()
-        assertEquals(null, cursor.beginEdge(toEnd = false, visibleIndex = 0, visibleOffset = 0))
-        assertEquals(null, cursor.beginEdge(toEnd = true, visibleIndex = 0, visibleOffset = 0))
+        assertEquals(null, cursor.beginEdge(toEnd = false, visibleIndex = 0, visibleOffset = 0, rowHeightPx = 46, viewportPx = 184))
+        assertEquals(null, cursor.beginEdge(toEnd = true, visibleIndex = 0, visibleOffset = 0, rowHeightPx = 46, viewportPx = 184))
         assertEquals("", cursor.glyph)
         assertFalse(cursor.engaged)
     }
@@ -393,7 +476,7 @@ class StationCharacterCursorTest {
         assertEquals(0, list.firstVisibleItemScrollOffset)
         assertEquals("", playback.stationId)
 
-        click(scene, 64f, 207f)
+        click(scene, 64f, 197f)
         assertEquals(2, list.firstVisibleItemIndex)
         val digit = scene.render(System.nanoTime())
         val digitInk = characterInk(digit)
@@ -407,29 +490,34 @@ class StationCharacterCursorTest {
 
         runBlocking { list.scrollToItem(0) }
         scene.render(System.nanoTime())
-        repeat(5) { click(scene, 64f, 207f) }
-        assertEquals(8, list.firstVisibleItemIndex)
+        repeat(5) { click(scene, 64f, 197f) }
+        assertEquals(5, list.firstVisibleItemIndex)
+        assertEquals(0, list.firstVisibleItemScrollOffset)
         assertTrue(presenter.screen is AppScreen.StationList)
         assertEquals("", playback.stationId)
         assertEquals(names, presenter.stationSnapshot.stations.map { it.name })
 
-        click(scene, 64f, 133f)
+        click(scene, 64f, 129f)
         assertEquals(4, list.firstVisibleItemIndex)
-        click(scene, 64f, 133f)
-        click(scene, 64f, 133f)
-        click(scene, 64f, 133f)
-        click(scene, 64f, 133f)
+        click(scene, 64f, 129f)
+        click(scene, 64f, 129f)
+        click(scene, 64f, 129f)
+        click(scene, 64f, 129f)
         assertEquals(0, list.firstVisibleItemIndex)
-        click(scene, 64f, 133f)
-        assertEquals(0, list.firstVisibleItemIndex)
+        click(scene, 64f, 129f)
+        assertEquals(5, list.firstVisibleItemIndex)
+        assertEquals(0, list.firstVisibleItemScrollOffset)
+        click(scene, 64f, 129f)
+        assertEquals(5, list.firstVisibleItemIndex)
 
-        click(scene, 64f, 96f)
+        click(scene, 64f, 95f)
         assertEquals(0, list.firstVisibleItemIndex)
-        click(scene, 64f, 244f)
-        assertEquals(8, list.firstVisibleItemIndex)
-        click(scene, 64f, 244f)
-        assertEquals(8, list.firstVisibleItemIndex)
-        click(scene, 64f, 96f)
+        click(scene, 64f, 231f)
+        assertEquals(5, list.firstVisibleItemIndex)
+        assertEquals(0, list.firstVisibleItemScrollOffset)
+        click(scene, 64f, 231f)
+        assertEquals(5, list.firstVisibleItemIndex)
+        click(scene, 64f, 95f)
         assertEquals(0, list.firstVisibleItemIndex)
         assertTrue(presenter.screen is AppScreen.StationList)
         assertEquals("", playback.stationId)
@@ -437,6 +525,84 @@ class StationCharacterCursorTest {
 
         scene.close()
         playback.release()
+    }
+
+    @Test
+    fun bottomJumpKeepsZangoOnTheBottomAfterAngolaFinishesLoading() {
+        System.setProperty("skiko.renderApi", "SOFTWARE")
+        val tail = listOf(
+            "Rádio Vibrar Angola",
+            "RNA - Rádio Ngola Yetu",
+            "RNA Canal Internacional",
+            "Zango FM 98.1",
+        )
+        val names = (0 until 63).map { "Rádio $it" } + tail
+        assertEquals(67, names.size)
+        val partial = names.take(64)
+        val engine = Engine()
+        val work = engine.stationCatalog.start("US") ?: error("US catalog did not start")
+        engine.stationCatalog.applySuccess(work.generation, "US", partial.mapIndexed { index, name ->
+            listedStation("p$index", name)
+        }, partial.size, partial.size)
+        val playback = StationPlayback(sessions = { IdleSession() }, onUi = { it.run() })
+        val presenter = listPresenter(engine, playback)
+        presenter.select("countries")
+        presenter.select("country-US")
+        val scene = ImageComposeScene(width = 655, height = 306, density = Density(1f)) {
+            WebRadioApp(presenter)
+        }
+        val list = presenter.stationListState("US")
+        repeat(3) { scene.render(System.nanoTime()) }
+        click(scene, 64f, 231f)
+        settle(scene) { list.firstVisibleItemIndex == 60 && list.firstVisibleItemScrollOffset == 0 }
+        assertEquals(60, list.firstVisibleItemIndex)
+        assertEquals("Rádio Vibrar Angola", partial[list.layoutInfo.visibleItemsInfo.last().index])
+
+        engine.stationCatalog.applySuccess(
+            work.generation,
+            "US",
+            names.drop(64).mapIndexed { index, name -> listedStation("z$index", name) },
+            names.size - 64,
+            names.size - 63,
+        )
+        SwingUtilities.invokeAndWait { }
+        settle(scene) { list.firstVisibleItemIndex == 63 && list.firstVisibleItemScrollOffset == 0 }
+        assertFinalStationAtBottom(list, names)
+
+        scene.close()
+        val complete = Engine()
+        val loaded = complete.stationCatalog.start("US") ?: error("US catalog did not start")
+        complete.stationCatalog.applySuccess(
+            loaded.generation,
+            "US",
+            names.mapIndexed { index, name -> listedStation("a$index", name) },
+            names.size,
+            names.size + 1,
+        )
+        val again = StationPlayback(sessions = { IdleSession() }, onUi = { it.run() })
+        val finished = listPresenter(complete, again)
+        finished.select("countries")
+        finished.select("country-US")
+        val finishedScene = ImageComposeScene(width = 655, height = 306, density = Density(1f)) {
+            WebRadioApp(finished)
+        }
+        val finishedList = finished.stationListState("US")
+        repeat(3) { finishedScene.render(System.nanoTime()) }
+        click(finishedScene, 64f, 231f)
+        settle(finishedScene) { finishedList.firstVisibleItemIndex == 63 && finishedList.firstVisibleItemScrollOffset == 0 }
+        assertFinalStationAtBottom(finishedList, names)
+        finishedScene.close()
+        playback.release()
+        again.release()
+    }
+
+    private fun assertFinalStationAtBottom(list: androidx.compose.foundation.lazy.LazyListState, names: List<String>) {
+        val info = list.layoutInfo
+        assertEquals(names.size, info.totalItemsCount)
+        val last = info.visibleItemsInfo.last()
+        assertEquals(names.lastIndex, last.index)
+        assertEquals("Zango FM 98.1", names[last.index])
+        assertEquals(info.viewportEndOffset, last.offset + last.size)
     }
 
     private fun settle(scene: ImageComposeScene, ready: () -> Boolean) {

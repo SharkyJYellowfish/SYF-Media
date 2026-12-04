@@ -11,15 +11,17 @@ import kotlinx.coroutines.launch
 internal const val STATION_CHARACTER_REPEAT_MS = 200L
 
 /**
- * Leading character of a station name, after leading whitespace is ignored.
- * ASCII letters are grouped with their uppercase form. Other Unicode letters
- * and non-ASCII digits stay in the sequence so those stations can still be reached.
+ * Leading character of a station name. An ordinary leading space is its own stop,
+ * shown as SPC. Other leading whitespace is still skipped. ASCII letters are
+ * grouped with their uppercase form. Other Unicode letters and non-ASCII digits
+ * stay in the sequence so those stations can still be reached.
  */
 internal data class StationJumpKey(
     val kind: StationJumpKind,
     val codePoint: Int,
 ) : Comparable<StationJumpKey> {
-    val glyph: String get() = String(Character.toChars(codePoint))
+    val glyph: String
+        get() = if (kind == StationJumpKind.Space) "SPC" else String(Character.toChars(codePoint))
 
     override fun compareTo(other: StationJumpKey): Int {
         val byKind = kind.ordinal - other.kind.ordinal
@@ -28,6 +30,7 @@ internal data class StationJumpKey(
 }
 
 internal enum class StationJumpKind {
+    Space,
     Symbol,
     AsciiDigit,
     OtherDigit,
@@ -36,6 +39,9 @@ internal enum class StationJumpKind {
 }
 
 internal fun stationJumpKey(name: String): StationJumpKey? {
+    if (name.isNotEmpty() && name.codePointAt(0) == ' '.code) {
+        return StationJumpKey(StationJumpKind.Space, ' '.code)
+    }
     val trimmed = name.trimStart()
     if (trimmed.isEmpty()) return null
     val codePoint = trimmed.codePointAt(0)
@@ -52,7 +58,7 @@ internal fun stationJumpKey(name: String): StationJumpKey? {
     }
 }
 
-/** Symbols, then ASCII digits, then other digits, then A–Z, then other letters. */
+/** SPC, then symbols, then ASCII digits, then other digits, then A–Z, then other letters. */
 internal fun stationJumpSequence(names: Iterable<String>): List<StationJumpKey> {
     return names.mapNotNull(::stationJumpKey).toSet().sorted()
 }
@@ -75,6 +81,13 @@ internal class StationCharacterCursor {
     var glyph by mutableStateOf("")
         private set
 
+    /**
+     * The last character jump could not put its station at the top. The character
+     * stays on that key until a user scroll or an edge jump shows a different row.
+     */
+    var pinned by mutableStateOf(false)
+        private set
+
     var visibleName: String? = null
     private var sequence: List<StationJumpKey> = emptyList()
     private var selected: StationJumpKey? = null
@@ -87,8 +100,25 @@ internal class StationCharacterCursor {
     private var savedSelected: StationJumpKey? = null
     private var savedFollowing = false
 
-    /** Set around the opening scroll so that scroll is not treated as user input. */
-    var programmaticScroll: Boolean = false
+    /**
+     * The bottom arrow was released. Later directory pages keep the final station
+     * on the bottom edge until the user scrolls or steps to a character.
+     */
+    var endAnchored by mutableStateOf(false)
+        private set
+
+    private var programmaticHolds = 0
+
+    /** Set around an opening or arrow scroll so that scroll is not treated as user input. */
+    var programmaticScroll: Boolean
+        get() = programmaticHolds > 0
+        set(value) {
+            programmaticHolds = if (value) {
+                programmaticHolds + 1
+            } else {
+                (programmaticHolds - 1).coerceAtLeast(0)
+            }
+        }
 
     fun replaceStations(next: List<String>) {
         if (next == names) return
@@ -99,6 +129,7 @@ internal class StationCharacterCursor {
             held && current != null && current !in sequence -> select(nearest(sequence, current))
             !engaged -> {
                 followingVisible = false
+                pinned = false
                 select(initialJumpKey(sequence))
             }
             current != null && current !in sequence -> select(nearest(sequence, current))
@@ -144,14 +175,25 @@ internal class StationCharacterCursor {
     }
 
     /**
-     * Index of the first or last loaded station, to place at the top of the viewport.
-     * Null when the list is empty or that station is already there.
+     * Scroll that puts the first station at the top, or the last station on the bottom edge.
+     * Null when the list is empty or that alignment is already showing.
+     * The character becomes the key of the station that will be first visible.
      */
-    fun beginEdge(toEnd: Boolean, visibleIndex: Int, visibleOffset: Int): Int? {
+    fun beginEdge(
+        toEnd: Boolean,
+        visibleIndex: Int,
+        visibleOffset: Int,
+        rowHeightPx: Int,
+        viewportPx: Int,
+    ): StationListScroll? {
         if (names.isEmpty()) return null
-        val index = if (toEnd) names.lastIndex else 0
+        val target = if (toEnd) {
+            bottomEdgeScroll(names.size, rowHeightPx, viewportPx)
+        } else {
+            StationListScroll(0, 0)
+        }
         val alreadyThere = if (toEnd) {
-            visibleIndex == index && visibleOffset == 0
+            visibleIndex == target.index && visibleOffset == target.offset
         } else {
             visibleIndex <= 0 && visibleOffset == 0
         }
@@ -162,9 +204,10 @@ internal class StationCharacterCursor {
         pointerAccepted = true
         engaged = true
         followingVisible = true
+        pinned = false
         held = true
-        select(stationJumpKey(names[index]))
-        return index
+        select(names.getOrNull(target.index)?.let(::stationJumpKey))
+        return target
     }
 
     fun cancelEdge() {
@@ -187,14 +230,44 @@ internal class StationCharacterCursor {
      * Before that, batches may still replace the initial choice.
      */
     fun followVisible(name: String?) {
-        if (!engaged || held) return
+        if (!engaged || held || pinned) return
+        adoptVisible(name)
+    }
+
+    /**
+     * Called with the station a character jump actually placed at the top.
+     * When that station is a different key, later arrows continue from the key
+     * the user stepped to instead of restarting from the clamped row.
+     */
+    fun noteLandedStation(name: String?) {
+        val landed = name?.let(::stationJumpKey)?.takeIf { it in sequence }
+        pinned = landed != selected
+    }
+
+    /** A real user scroll. The character may follow the first visible station again. */
+    fun followUserScroll() {
+        pinned = false
+        endAnchored = false
+    }
+
+    fun anchorEnd() {
+        endAnchored = true
+    }
+
+    fun releaseEndAnchor() {
+        endAnchored = false
+    }
+
+    /** The character matches the station now at the top, including after a jump that could not scroll that far. */
+    fun adoptVisible(name: String?) {
         followingVisible = true
         visibleName = name
         select(name?.let(::stationJumpKey)?.takeIf { it in sequence })
     }
 
     fun press(direction: Int) {
-        if (!held && followingVisible) {
+        endAnchored = false
+        if (!held && followingVisible && !pinned) {
             select(visibleName?.let(::stationJumpKey)?.takeIf { it in sequence })
         }
         pointerAccepted = true
@@ -291,6 +364,42 @@ internal suspend fun runCharacterArrow(
             cursor.cancel()
         }
     }
+}
+
+/**
+ * Scroll that places [stationIndex] at the top, limited to the real row content.
+ * A target past the viewport stays on the last position that still fills the viewport.
+ */
+internal fun clampedStationScroll(
+    stationIndex: Int,
+    stationCount: Int,
+    rowHeightPx: Int,
+    viewportPx: Int,
+): StationListScroll {
+    if (stationIndex <= 0 || rowHeightPx <= 0 || viewportPx <= 0) {
+        return StationListScroll(0, 0)
+    }
+    val maxScroll = stationScrollLimit(stationCount, rowHeightPx, viewportPx)
+    val scroll = (stationIndex * rowHeightPx).coerceAtMost(maxScroll)
+    return StationListScroll(scroll / rowHeightPx, scroll % rowHeightPx)
+}
+
+/**
+ * Last station on the bottom edge of the full [stationCount] collection.
+ * The returned index is the first visible row, so the final station is the last
+ * row inside the viewport. A list shorter than the viewport stays at the top.
+ */
+internal fun bottomEdgeScroll(stationCount: Int, rowHeightPx: Int, viewportPx: Int): StationListScroll {
+    if (rowHeightPx <= 0 || viewportPx <= 0) {
+        return StationListScroll(0, 0)
+    }
+    val maxScroll = stationScrollLimit(stationCount, rowHeightPx, viewportPx)
+    return StationListScroll(maxScroll / rowHeightPx, maxScroll % rowHeightPx)
+}
+
+private fun stationScrollLimit(stationCount: Int, rowHeightPx: Int, viewportPx: Int): Int {
+    val contentPx = stationCount.coerceAtLeast(0) * rowHeightPx
+    return (contentPx - viewportPx).coerceAtLeast(0)
 }
 
 /** First digit in jump order, or the first stop when the loaded list has no digits. */

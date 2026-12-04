@@ -112,6 +112,8 @@ class StationListRenderTest {
         assertTrue("preview character is drawn", containsInk(rendered, 46, 156, 82, 186))
         assertTrue("first station name is drawn", containsInk(rendered, 168, 84, 500, 104))
         assertTrue("fourth station name is drawn", containsInk(rendered, 168, 220, 340, 242))
+        assertTrue("station count sits under the bottom arrow", containsColor(rendered, 36, 248, 96, 262, 0x737373))
+        assertEquals("count does not cover the station column", 0x1C1C1C, color(rendered, 180, 280))
         assertTrue("wrapped badge is drawn", containsInk(rendered, 470, 128, 560, 168))
         assertTrue("playing mark is drawn", containsLight(rendered, 584, 98, 604, 110))
         assertTrue("Bobo keeps a play mark", containsInk(rendered, 586, 142, 600, 152))
@@ -180,6 +182,17 @@ class StationListRenderTest {
     }
 
     private fun color(image: BufferedImage, x: Int, y: Int) = image.getRGB(x, y) and 0xFFFFFF
+
+    private fun containsColor(image: BufferedImage, left: Int, top: Int, right: Int, bottom: Int, expected: Int): Boolean {
+        for (y in top until bottom) {
+            for (x in left until right) {
+                if (color(image, x, y) == expected) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
 
     private fun containsInk(image: BufferedImage, left: Int, top: Int, right: Int, bottom: Int): Boolean {
         for (y in top until bottom) {
