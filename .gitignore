@@ -33,3 +33,13 @@ google-services.json
 
 # Android Profiling
 *.hprof
+
+# .NET / WPF
+bin/
+obj/
+.vs/
+*.user
+*.suo
+
+# Machine-specific desktop host launch configuration
+launch-settings.json

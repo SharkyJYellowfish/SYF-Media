@@ -1,0 +1,6 @@
+It doesn’t include every outstanding project change. These remain separate:
+- Station avatars and metadata columns matching your Belgium photo.
+- Removing alphabetical station ordering while keeping the loaded list stable.
+- Automated visual and startup regression tests, after GUI stabilization.
+- Settings functionality and playback.
+The instructions explicitly preserve the working startup and eight-row loading fixes.
