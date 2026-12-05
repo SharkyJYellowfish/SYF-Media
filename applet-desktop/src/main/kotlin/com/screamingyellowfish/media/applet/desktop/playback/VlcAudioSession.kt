@@ -4,8 +4,8 @@
  * [DesktopRuntime][com.screamingyellowfish.media.applet.desktop.DesktopRuntime] constructs one
  * through `StationPlayback(sessions = { VlcAudioSession() })`. [StationPlayback]
  * calls [play], [ensureStarted], [setListener], [setVolume], [setMuted], and
- * [release] on its playback worker. [stop] is also called from the attempt-bound
- * timer on the retry thread, and that path calls [icyWatch]'s [IcyTrackWatch.stop].
+ * [release] on its playback worker. An accepted attempt bound calls [stop] on
+ * `station-playback-stop`, and that path calls [icyWatch]'s [IcyTrackWatch.stop].
  * Native callbacks ([playing], [error], the media-meta listener, and [redactingLog])
  * may run on a libvlc thread. [reapplyOutput] runs from the worker and again from
  * [playing], so [muted] and [level] are read without a lock. This class does not
@@ -274,8 +274,10 @@ internal class VlcAudioSession : AudioSession {
      * Called from the playback worker. The first call is the cold start
      * [StationPlayback] times before it arms the recovery window.
      * [Exception] from creation is caught here and returned as the simple class
-     * name. [Error] and other non-[Exception] throwables are not caught.
-     * [StationPlayback.readySession] only catches [Exception] around this call.
+     * name, after [release]. [Error], including [UnsatisfiedLinkError] and
+     * [NoClassDefFoundError], is not caught here. [StationPlayback.readySession]
+     * reports a [LinkageError] as an unavailable player and releases this session
+     * once. Any other [Error] is released once and rethrown.
      *
      * @return Null when the player is ready. Otherwise an exception simple name. No URL is included.
      */
@@ -288,14 +290,17 @@ internal class VlcAudioSession : AudioSession {
                 NativeDiscovery(),
                 "--no-video",
                 "--intf=dummy",
+
                 // The install's plugins.dat is older than the plugin files, and
                 // this process cannot rewrite Program Files. Skipping the cache
                 // avoids the repeated stale-cache errors. The scan happens once
                 // per process, before the recovery window starts.
                 "--no-plugins-cache",
+
                 // One connection attempt is owned by StationPlayback. VLC must
                 // not add its own reconnect loop inside that attempt.
                 "--ipv4-timeout=$ATTEMPT_TIMEOUT_MS",
+
                 // VLC's metadata fetchers look up a cover by artist and title.
                 // That can attach a different release, so they stay disabled.
                 // A cover is used only when this stream supplies its address.
@@ -668,8 +673,10 @@ internal class VlcAudioSession : AudioSession {
      *
      * Leaves the factory and player allocated. A null player skips the player stop.
      * Does not clear [openingGeneration] or the metadata fields.
-     * [StationPlayback] calls this on the playback worker, and also from the
-     * attempt-bound timer on the retry thread. This method does not take a lock.
+     * [StationPlayback] calls this on the playback worker from [StationPlayback.stopCurrent],
+     * and on `station-playback-stop` when an attempt bound commits. The bound stop
+     * targets the session that is inside [play]. This method does not take a lock.
+     * libvlc is not given a second [play] on this player until [stop] returns.
      */
     override fun stop() {
         icyWatch.stop()

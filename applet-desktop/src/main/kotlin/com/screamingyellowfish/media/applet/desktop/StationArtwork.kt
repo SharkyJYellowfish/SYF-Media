@@ -134,13 +134,15 @@ internal val stationListLogoExecutor: Executor = Executors.newFixedThreadPool(4)
 /**
  * Decoded station-list logos for this process. A row that leaves the list and
  * comes back uses the bitmap it already decoded. Failed loads are not kept.
- * Listeners for the same station share one request. A row leaving the screen
+ * Listeners for the same station share one [LogoJob]. A row leaving the screen
  * drops its listener and does not cancel that request, so the five attempts
- * can finish and the decoded image can be reused. The disk cache and the
- * five-attempt fetch stay in [resolveStationLogo].
+ * can finish and the decoded image can be reused. [clear] invalidates the job
+ * instead of cancelling the thread. A completion writes the cache and removes
+ * the registration only while that same job is still current. The disk cache
+ * and the five-attempt fetch stay in [resolveStationLogo].
  */
 internal class StationListLogoLoader<T>(
-    /** Same fetch contract as [StationArtwork]. Cancellation follows [LogoJob.cancelled]. */
+    /** Same fetch contract as [StationArtwork]. Cancellation follows [LogoJob.cancelled] or [LogoJob.invalidated]. */
     private val resolve: (
         StationLogoRequest,
         () -> Boolean,
@@ -155,7 +157,7 @@ internal class StationListLogoLoader<T>(
     /** Maximum decoded bitmaps kept. The eldest access-order entry is dropped past this count. */
     private val maxEntries: Int = 64,
 ) {
-    /** Guards [images], [jobs], and [resolves]. */
+    /** Guards [images], [jobs], [resolves], and [pendingDelivery]. Callbacks run after it is released. */
     private val lock = Any()
     /** Access-order decoded images. Failed loads are not inserted. */
     private val images = object : LinkedHashMap<String, T>(16, 0.75f, true) {
@@ -168,6 +170,13 @@ internal class StationListLogoLoader<T>(
     private val jobs = HashMap<String, LogoJob>()
     /** How many times a key started a fetch. Tests read this. */
     private val resolves = HashMap<String, Int>()
+    /**
+     * Jobs whose listeners have not yet been accepted or dropped.
+     *
+     * [clear] invalidates every entry here, including a job already removed from
+     * [jobs] because its result is waiting on [onUi].
+     */
+    private val pendingDelivery = HashSet<LogoJob>()
 
     /**
      * Bitmap already decoded for [request], or null. Does not start a fetch.
@@ -193,115 +202,300 @@ internal class StationListLogoLoader<T>(
         }
     }
 
-    /** Drops decoded images, jobs, and counts. Does not disconnect an in-flight HTTP call.
-     * A fetch already running still finishes. If it decoded an image, that completion
-     * inserts the image again and removes whatever job is mapped to the key at that
-     * moment, including a job [load] registered after this clear. */
+    /**
+     * Drops decoded images, in-flight subscriptions, and diagnostic counts.
+     *
+     * Does not interrupt a worker and does not disconnect its HTTP call. Every job
+     * created by this loader and not yet delivered is marked [LogoJob.invalidated],
+     * including one whose result is already queued on [onUi]. A worker for an
+     * invalidated job may finish, but it does not cache, does not remove a job
+     * registered later for the same key, and does not notify listeners. The next
+     * [load] for that key starts a new job.
+     */
     fun clear() {
         synchronized(lock) {
             images.clear()
             jobs.clear()
             resolves.clear()
+            pendingDelivery.forEach { it.invalidated = true }
+            pendingDelivery.clear()
         }
     }
 
     /**
      * Subscribes [onResult] to the shared load for [request].
      *
-     * A memory-cache hit calls [onResult] on this thread before returning, and that
-     * call is inside [lock]. The returned unsubscribe is a no-op for a hit.
-     * Otherwise the listener joins the current job or a new one, still under [lock].
-     * Joining clears [LogoJob.cancelled]. This class never sets that flag.
-     * [Executor.execute] runs after the lock is released. A throw from [execute]
-     * leaves the job registered and does not enter [fetch]'s catch. The returned
-     * function removes this listener from the job currently stored for the key.
-     * It does not stop the shared fetch, and it cannot drop a listener list that
-     * [fetch] has already copied.
+     * A memory-cache hit calls [onResult] on this thread after [lock] is released.
+     * The returned unsubscribe is a no-op for a hit. Otherwise the listener joins
+     * the current [LogoJob] or a new one. Joining clears [LogoJob.cancelled]. This
+     * class sets that flag only by leaving it false; [clear] uses [LogoJob.invalidated]
+     * instead. [Executor.execute] runs after the lock is released.
+     *
+     * When [execute] throws an [Exception] and the task has not already finished,
+     * that job is removed and its listeners receive null on this thread. An inline
+     * executor whose task throws is handled inside [fetch]. That exception is not
+     * a second completion. An [Error] from the task is left to propagate after the
+     * job has been removed.
+     *
+     * The returned function removes this listener from the job it joined. It does
+     * not stop the shared fetch, and it cannot drop a listener list [fetch] has
+     * already copied. [clear] can still suppress a copied list whose [onUi] runnable
+     * has not started.
      *
      * @param request Station whose logo is needed.
-     * @param onResult Receives the bitmap, or null when the shared job finishes without one.
-     *        On a cache hit this runs on the caller, under [lock]. On completion it
-     *        runs from the [onUi] runnable.
+     * @param onResult Receives the bitmap, or null when this job finishes without one.
+     *        A cache hit and an executor rejection run on the caller. A worker
+     *        completion runs from the [onUi] runnable. A throw from the cache-hit
+     *        callback propagates to the caller. Rejection and worker delivery
+     *        catch a listener [Exception] and continue with the other listeners.
      * @return Unsubscribe for this listener only. Calling it does not cancel the shared request.
      */
     fun load(request: StationLogoRequest, onResult: (T?) -> Unit): () -> Unit {
         val key = logoKey(request)
+        var hit: T? = null
+        var shared: LogoJob? = null
+        var started: LogoJob? = null
         synchronized(lock) {
-            images[key]?.let { hit ->
-                onResult(hit)
-                return { }
+            val cached = images[key]
+            if (cached != null) {
+                hit = cached
+            } else {
+                val existing = jobs[key]
+                if (existing != null) {
+                    existing.listeners += onResult
+                    // Joining the shared job clears cancelled. Unsubscribe does not set it,
+                    // so a row leaving the list does not stop the fetch already running.
+                    existing.cancelled = false
+                    shared = existing
+                } else {
+                    val job = LogoJob()
+                    job.listeners += onResult
+                    jobs[key] = job
+                    pendingDelivery += job
+                    resolves[key] = (resolves[key] ?: 0) + 1
+                    started = job
+                }
             }
-            val existing = jobs[key]
-            if (existing != null) {
-                existing.listeners += onResult
-                // Joining the shared job clears cancelled. This class never sets that flag,
-                // so unsubscribe cannot stop the fetch that is already running.
-                existing.cancelled = false
-                return { unsubscribe(key, onResult) }
-            }
-            val job = LogoJob()
-            job.listeners += onResult
-            jobs[key] = job
-            resolves[key] = (resolves[key] ?: 0) + 1
         }
-        executor.execute { fetch(key, request) }
-        return { unsubscribe(key, onResult) }
+        val image = hit
+        if (image != null) {
+            onResult(image)
+            return { }
+        }
+        val joined = shared
+        if (joined != null) {
+            return { unsubscribe(joined, onResult) }
+        }
+        val job = started ?: return { }
+        try {
+            executor.execute { fetch(key, request, job) }
+        } catch (ex: Exception) {
+            rejectSubmission(key, job, ex)
+        }
+        return { unsubscribe(job, onResult) }
     }
 
     /**
-     * Runs the shared fetch for [key] on the loader executor.
+     * Runs the shared fetch for [job] on the loader executor.
      *
-     * [resolve] is inside a catch of [Throwable]. A caught failure is traced and
-     * becomes a null logo. [decode] runs after that catch. A throw from [decode],
-     * from [HttpURLConnection.disconnect] in the finally block, or from the trace
-     * call skips both job removal and [onUi]. The production decoder
-     * [decodeStationLogo] catches [Exception] around the Skia decode and returns
-     * null; an [Error], or a throw from its own trace, still escapes this method.
+     * [resolve] and [decode] exceptions are caught here. An ordinary [Exception],
+     * including [InterruptedException], removes [job] when it is still current,
+     * caches nothing, and delivers null. [InterruptedException] also sets the
+     * worker's interrupt status. An [Error] removes the current job, does not
+     * deliver a null image, and is rethrown. [decodeStationLogo] already turns a
+     * Skia [Exception] into null; an [Error] from that decoder still arrives here.
      *
-     * On the success path the lock is taken to insert a non-null image, remove
-     * the job, and copy its listeners. [onUi] is called after the lock is released.
-     * Those copied listeners are invoked even if [unsubscribe] or [clear] ran after
-     * the copy. [onUi] is not inside the resolver catch.
+     * A throw from [DesktopTrace.event] is discarded after this method has noted
+     * an [InterruptedException] from the trace itself. A throw from
+     * [HttpURLConnection.disconnect] is traced and does not skip the completion.
+     * An [Error] from disconnect is the failure that propagates. An ordinary
+     * disconnect failure leaves a logo that [resolve] already returned eligible
+     * for [decode].
+     *
+     * Completion reads [jobs] under [lock] and acts only when [job] is still the
+     * mapped instance and is not [LogoJob.invalidated]. Listeners are copied
+     * there and invoked later, outside the lock.
      */
-    private fun fetch(key: String, request: StationLogoRequest) {
+    private fun fetch(key: String, request: StationLogoRequest, job: LogoJob) {
         val slot = AtomicReference<HttpURLConnection?>()
-        val logo = try {
-            resolve(request, { isCancelled(key) }, slot)
+        var logo: ResolvedLogo? = null
+        var failure: Throwable? = null
+        try {
+            logo = resolve(request, { isCancelled(job) }, slot)
         } catch (ex: Throwable) {
-            DesktopTrace.event("playback logo", "result=io error=${ex.javaClass.simpleName}")
-            null
+            failure = ex
+            traceLogo("io", ex)
         } finally {
-            slot.getAndSet(null)?.disconnect()
+            try {
+                slot.getAndSet(null)?.disconnect()
+            } catch (ex: Throwable) {
+                traceLogo("io", ex)
+                failure = when {
+                    ex is Error -> ex
+                    failure == null && (logo == null || ex is InterruptedException) -> ex
+                    ex is InterruptedException -> {
+                        Thread.currentThread().interrupt()
+                        failure
+                    }
+                    else -> failure
+                }
+            }
         }
-        val image = if (logo == null) null else decode(logo.bytes, logo.source)
-        val listeners = synchronized(lock) {
+        val fatal = failure as? Error
+        if (fatal != null) {
+            releaseJob(key, job, image = null, deliver = false)
+            throw fatal
+        }
+        if (failure is InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
+        val image = if (failure != null || logo == null) {
+            null
+        } else {
+            try {
+                decode(logo.bytes, logo.source)
+            } catch (ex: Exception) {
+                traceLogo("io", ex)
+                if (ex is InterruptedException) {
+                    Thread.currentThread().interrupt()
+                }
+                null
+            } catch (ex: Error) {
+                releaseJob(key, job, image = null, deliver = false)
+                throw ex
+            }
+        }
+        val listeners = releaseJob(key, job, image, deliver = true) ?: return
+        if (listeners.isEmpty()) {
+            synchronized(lock) { pendingDelivery.remove(job) }
+            return
+        }
+        deliver(job, listeners, image)
+    }
+
+    /**
+     * Removes [job] after [Executor.execute] rejects it, then delivers null.
+     *
+     * No-ops when [fetch] already finished [job], which is how an inline executor
+     * avoids a second completion. Listeners run on the caller, outside [lock].
+     * The trace records the exception class only.
+     */
+    private fun rejectSubmission(key: String, job: LogoJob, ex: Exception) {
+        traceLogo("rejected", ex)
+        val listeners = releaseJob(key, job, image = null, deliver = true) ?: return
+        notify(job, listeners, null)
+    }
+
+    /**
+     * Cache and drop [job] when it is still the current registration.
+     *
+     * Returns null when the job already finished, was invalidated, or is no longer
+     * the job stored for [key]. In that case the map entry for a newer job is left
+     * in place and nothing is cached. A non-null return is the listener list to
+     * notify. The job stays in [pendingDelivery] until [notify] or [clear].
+     *
+     * @param key Cache and job key this worker was started with.
+     * @param job Worker identity. Compared with the registration, not with the key alone.
+     * @param image Bitmap to cache. Null is not inserted.
+     * @param deliver False for an [Error] exit, which removes the current job and
+     *        notifies nobody.
+     */
+    private fun releaseJob(key: String, job: LogoJob, image: T?, deliver: Boolean): List<(T?) -> Unit>? {
+        synchronized(lock) {
+            if (job.finished) {
+                return null
+            }
+            val current = !job.invalidated && jobs[key] === job
+            job.finished = true
+            if (!current || !deliver) {
+                pendingDelivery.remove(job)
+                if (current) {
+                    jobs.remove(key)
+                }
+                return null
+            }
             if (image != null) {
                 images[key] = image
             }
-            val job = jobs.remove(key)
-            job?.listeners?.toList().orEmpty()
-        }
-        onUi {
-            listeners.forEach { it(image) }
+            jobs.remove(key)
+            return job.listeners.toList()
         }
     }
 
     /**
-     * Removes one listener from the job currently stored for [key]. The job and its
-     * HTTP call continue when other listeners remain, and also when this was the last
-     * listener. [LogoJob.cancelled] is not set. A listener already copied by [fetch]
-     * is still invoked.
+     * Posts [listeners] through [onUi], then rechecks [LogoJob.invalidated].
+     *
+     * A throw from [onUi] removes the pending delivery, traces `dispatch`, and
+     * does not call the listeners on this thread. Listener [Exception]s are
+     * traced and the remaining listeners still run. An [Error] from a listener
+     * is not caught.
      */
-    private fun unsubscribe(key: String, onResult: (T?) -> Unit) {
-        synchronized(lock) {
-            jobs[key]?.listeners?.remove(onResult)
+    private fun deliver(job: LogoJob, listeners: List<(T?) -> Unit>, image: T?) {
+        try {
+            onUi { notify(job, listeners, image) }
+        } catch (ex: Exception) {
+            synchronized(lock) { pendingDelivery.remove(job) }
+            traceLogo("dispatch", ex)
         }
     }
 
-    /** True only when the job's cancelled flag is set. Unsubscribe alone does not set it. */
-    private fun isCancelled(key: String): Boolean {
+    /**
+     * Invokes [listeners] outside [lock] when [job] has not been invalidated.
+     *
+     * The invalidation check is the first action of a queued UI runnable, so
+     * [clear] after [deliver] returns and before the runnable starts drops the result.
+     */
+    private fun notify(job: LogoJob, listeners: List<(T?) -> Unit>, image: T?) {
+        val accepted = synchronized(lock) {
+            val current = !job.invalidated
+            pendingDelivery.remove(job)
+            current
+        }
+        if (!accepted) {
+            return
+        }
+        listeners.forEach { listener ->
+            try {
+                listener(image)
+            } catch (ex: Exception) {
+                traceLogo("listener", ex)
+            }
+        }
+    }
+
+    /**
+     * Traces [kind] and the exception class. A throw from the trace is ignored so
+     * the caller can still finish the job. An [InterruptedException] from the
+     * trace sets the interrupt status. No station address is included.
+     */
+    private fun traceLogo(kind: String, ex: Throwable) {
+        try {
+            DesktopTrace.event("playback logo", "result=$kind error=${ex.javaClass.simpleName}")
+        } catch (trace: InterruptedException) {
+            Thread.currentThread().interrupt()
+        } catch (_: Throwable) {
+        }
+    }
+
+    /**
+     * Removes one listener from [job]. The job and its HTTP call continue when
+     * other listeners remain, and also when this was the last listener.
+     * [LogoJob.cancelled] is not set. A listener already copied by [releaseJob]
+     * is still invoked unless [clear] invalidates the job before [notify].
+     */
+    private fun unsubscribe(job: LogoJob, onResult: (T?) -> Unit) {
         synchronized(lock) {
-            return jobs[key]?.cancelled == true
+            job.listeners.remove(onResult)
+        }
+    }
+
+    /**
+     * True when [job] was invalidated or its cancelled flag is set.
+     * Unsubscribe alone does not set either one.
+     */
+    private fun isCancelled(job: LogoJob): Boolean {
+        synchronized(lock) {
+            return job.cancelled || job.invalidated
         }
     }
 
@@ -310,12 +504,20 @@ internal class StationListLogoLoader<T>(
         return request.uuid + "\u0000" + logoSignature(request)
     }
 
-    /** One shared fetch. [listeners] are invoked together when it finishes. */
+    /**
+     * One shared fetch. Identity is the instance: a worker completes only this object.
+     *
+     * [listeners] are copied together when the job finishes while it is still current.
+     */
     private inner class LogoJob {
         /** Callbacks still interested in the result. Unsubscribe removes one entry. */
         val listeners = mutableListOf<(T?) -> Unit>()
-        /** When true, [isCancelled] tells the resolver to stop. Not set by unsubscribe. */
+        /** When true, [isCancelled] tells the resolver to stop. Not set by unsubscribe or [clear]. */
         var cancelled = false
+        /** Set by [clear]. A stale worker and a queued UI runnable both observe it. */
+        var invalidated = false
+        /** Set when a completion or a rejected submission has owned this job. A second path no-ops. */
+        var finished = false
     }
 }
 

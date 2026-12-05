@@ -1,10 +1,14 @@
 package com.screamingyellowfish.media.applet.desktop
 
+import com.screamingyellowfish.media.applet.desktop.radio.NetworkRetry
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
+import java.io.ByteArrayOutputStream
+import java.io.PrintStream
+import java.nio.charset.StandardCharsets
 import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -229,6 +233,102 @@ class AlbumArtworkTest {
     }
 
     /**
+     * Five 503 responses with a one-second Retry-After exhaust the search budget.
+     * The trace has one `result=failed` summary for `catalog-search` and no address.
+     * The four waits between attempts are 1000 ms. The rejection is `throttled`
+     * and no cover is fetched.
+     */
+    @Test
+    fun exhaustedSearchAttemptsLogOneFailureSummary() {
+        val calls = AtomicInteger()
+        val pauses = mutableListOf<Long>()
+        val catalog = AlbumCatalog(
+            fetch = { _, _, _ ->
+                calls.incrementAndGet()
+                LogoFetch(503, "", ByteArray(0), "", true, "", 1_000)
+            },
+            cache = MemoryCatalogCache(),
+            pause = { pauses += it },
+            clock = { 0L },
+        )
+        val lines = catalogAttemptLines {
+            val rejected = catalog.resolve(TrackIdentity("Eagles", "Take It Easy"), { false }, null) as CatalogDecision.Rejected
+            assertEquals("throttled", rejected.reason)
+        }
+        assertEquals(NetworkRetry.MaxAttempts, calls.get())
+        assertEquals(NetworkRetry.MaxAttempts - 1, pauses.count { it == 1_000L })
+        assertEquals(
+            1,
+            lines.count { "operation=catalog-search result=failed attempts=${NetworkRetry.MaxAttempts}" in it },
+        )
+        assertTrue(lines.none { "://" in it })
+    }
+
+    /**
+     * A cached studio match logs catalog attempts and does not log `result=failed`.
+     * The search and the cover each finish on the first response.
+     */
+    @Test
+    fun aSuccessfulCatalogFetchDoesNotLogTheFailureSummary() {
+        val catalog = AlbumCatalog(
+            fetch = { url, _, _ ->
+                when {
+                    url.contains("musicbrainz.org") -> LogoFetch(200, "application/json", sampleJson().toByteArray(), url, false, "")
+                    else -> LogoFetch(200, "image/png", byteArrayOf(1, 2, 3, 4), url, false, "")
+                }
+            },
+            cache = MemoryCatalogCache(),
+            pause = {},
+        )
+        val lines = catalogAttemptLines {
+            val matched = catalog.resolve(TrackIdentity("Eagles", "Take It Easy"), { false }, null) as CatalogDecision.Matched
+            assertEquals("studio", matched.recordingId)
+        }
+        assertTrue(lines.any { "operation=catalog-search" in it && "retry=false" in it })
+        assertTrue(lines.none { "result=failed" in it })
+    }
+
+    /**
+     * A cancel before the first request, and a cancel after two 503 responses,
+     * both reject as `cancelled` and neither logs `result=failed`.
+     * The second case makes two requests and does not reach the attempt limit.
+     */
+    @Test
+    fun cancellationIsNotAnExhaustedCatalogFailure() {
+        val idle = AlbumCatalog(
+            fetch = { _, _, _ -> error("cancel returns before fetch") },
+            cache = MemoryCatalogCache(),
+            pause = {},
+        )
+        val idleLines = catalogAttemptLines {
+            val rejected = idle.resolve(TrackIdentity("Eagles", "Take It Easy"), { true }, null) as CatalogDecision.Rejected
+            assertEquals("cancelled", rejected.reason)
+        }
+        assertTrue(idleLines.none { "result=failed" in it })
+
+        val calls = AtomicInteger()
+        val stopped = AlbumCatalog(
+            fetch = { _, _, _ ->
+                calls.incrementAndGet()
+                LogoFetch(503, "", ByteArray(0), "", true, "", 1_000)
+            },
+            cache = MemoryCatalogCache(),
+            pause = {},
+            clock = { 0L },
+        )
+        val stoppedLines = catalogAttemptLines {
+            val rejected = stopped.resolve(
+                TrackIdentity("Eagles", "Take It Easy"),
+                { calls.get() >= 2 },
+                null,
+            ) as CatalogDecision.Rejected
+            assertEquals("cancelled", rejected.reason)
+        }
+        assertEquals(2, calls.get())
+        assertTrue(stoppedLines.none { "result=failed" in it })
+    }
+
+    /**
      * Skipped unless the environment variable `SYF_LIVE_ART` is `1`.
      * Resolves three fixed identities through [httpFetch] and an empty memory cache.
      * A match must decode to a bitmap with a positive width. A rejection is printed and not failed.
@@ -275,6 +375,27 @@ class AlbumArtworkTest {
             }
         }
     }
+}
+
+/**
+ * Runs [block] while stderr is captured and returns the `catalog attempt` lines.
+ *
+ * The previous stderr stream is restored before this returns, including when [block] throws.
+ * The lines still contain the trace prefix. They do not include other events.
+ *
+ * @param block Catalog work whose attempt traces should be collected.
+ * @return Lines that contain `catalog attempt`, in write order.
+ */
+private fun catalogAttemptLines(block: () -> Unit): List<String> {
+    val previous = System.err
+    val buffer = ByteArrayOutputStream()
+    System.setErr(PrintStream(buffer, true, StandardCharsets.UTF_8))
+    try {
+        block()
+    } finally {
+        System.setErr(previous)
+    }
+    return buffer.toString(StandardCharsets.UTF_8).lineSequence().filter { "catalog attempt" in it }.toList()
 }
 
 /**

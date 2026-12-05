@@ -3,8 +3,10 @@ package com.screamingyellowfish.media.applet.desktop.playback
 /**
  * One native player. [StationPlayback] is the only production caller.
  * [play], [ensureStarted], [setListener], [setVolume], [setMuted], and [release]
- * run on the playback worker. [stop] also runs on the retry thread when an
- * opening attempt exceeds its bound. The session does not hop those calls.
+ * run on the playback worker. [stop] for an attempt bound runs on
+ * `station-playback-stop`. [StationPlayback] waits for that stop to return
+ * before it plays again or releases the session. The session does not hop
+ * those calls.
  */
 internal interface AudioSession {
     /** Null when the player is ready. Otherwise a failure type with no stream address in it. */
@@ -26,8 +28,10 @@ internal interface AudioSession {
     /**
      * Stops the current stream and leaves the native player allocated.
      * [StationPlayback.stopCurrent] calls this on the playback worker.
-     * The attempt-bound timer also calls it on the retry thread. Nothing in this
-     * interface locks the session for that call. [release] is still expected on the worker.
+     * An accepted attempt bound calls it on `station-playback-stop` while the
+     * matching [play] is still on the worker. [StationPlayback] does not start
+     * another [play] or call [release] until that stop returns. Nothing in this
+     * interface locks the session for that call.
      */
     fun stop()
 

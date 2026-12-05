@@ -7,11 +7,11 @@
  * and does not deliver the interleaved ICY title blocks.
  *
  * [start] runs on the playback worker, from [VlcAudioSession.play]. [stop] runs
- * from [VlcAudioSession.stop] and [VlcAudioSession.release]. [stop] therefore
- * also runs on the retry thread when the attempt-bound timer stops the session.
- * The read loop runs on a daemon thread named `station-icy`. [stop] closes the
- * socket on a second daemon thread named `station-icy-stop` so a stuck read
- * does not hold the caller. [onTrack] runs on the reader thread.
+ * from [VlcAudioSession.stop] and [VlcAudioSession.release]. The attempt-bound
+ * path calls [VlcAudioSession.stop] on `station-playback-stop`, so [stop] runs
+ * there too. The read loop runs on a daemon thread named `station-icy`. [stop]
+ * closes the socket on a second daemon thread named `station-icy-stop` so a
+ * stuck read does not hold the caller. [onTrack] runs on the reader thread.
  * [lock] guards [generation], [connection], and [lastText] only.
  */
 package com.screamingyellowfish.media.applet.desktop.playback
@@ -108,7 +108,8 @@ internal class IcyTrackWatch(
      * daemon thread calls [HttpURLConnection.disconnect]. That call is what
      * unblocks a reader stuck in [InputStream.read]. The disconnect thread swallows
      * [Exception]. The reader thread is not joined. Starting that thread can still
-     * fail on this caller.
+     * fail on this caller. [VlcAudioSession.stop] calls this on the playback worker
+     * and on `station-playback-stop`.
      */
     fun stop() {
         val open = synchronized(lock) {

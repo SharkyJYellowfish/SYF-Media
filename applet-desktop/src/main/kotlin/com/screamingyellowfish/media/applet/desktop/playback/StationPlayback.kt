@@ -4,23 +4,33 @@
  * [com.screamingyellowfish.media.applet.desktop.DesktopRuntime] holds one
  * [StationPlayback] for the process. That owner is the only production caller of
  * [AudioSession]. Session calls normally run on a single daemon worker named
- * `station-playback`. The attempt-bound timer is the exception: it calls
- * [AudioSession.stop] on the retry scheduler thread, with no lock around
- * [session]. Retry delays, the recovery deadline, the countdown tick, and that
- * bound run on [RetryTiming], which by default is another daemon thread named
- * `station-playback-retry`. Native player callbacks may arrive on a player
- * thread. Effects that touch the session are posted back with [enqueue].
+ * `station-playback`. [AudioSession.stop] for an attempt that exceeds its bound runs
+ * on a daemon thread named `station-playback-stop`, not on the retry scheduler, so a
+ * blocked native stop cannot hold the recovery deadline. The stop is tied to the
+ * [AttemptLease] that was installed for that play. The worker does not start another
+ * play, or release that session, until the accepted stop returns. Retry delays, the
+ * recovery deadline, the countdown tick, and the bound callback itself run on
+ * [RetryTiming], which by default is another daemon thread named
+ * `station-playback-retry`. Native player callbacks may arrive on a player thread.
+ * Effects that touch the session are posted back with [enqueue].
  * Compose state is written on [StationPlayback.onUi], which defaults to the
- * Swing event thread. [recoveryLock] covers the window, the attempt token, and
- * the pending retry tickets. It is not held across native session calls.
+ * Swing event thread. [recoveryLock] covers the window, the attempt token, the
+ * pending retry tickets, and the active lease. It is not held across native
+ * session calls. Cancelling a ticket does not stop a callback that has started;
+ * that callback re-checks the lease and the selection under [recoveryLock].
  *
  * A newer [StationPlayback.replace] bumps [StationPlayback.newest] and leaves a
  * single pending request. The worker drops a request whose token is no longer
  * newest, including after a slow player start. Connection-opening failures of
  * the same selection retry until [PLAYBACK_ATTEMPTS] or [PLAYBACK_RECOVERY_WINDOW_MS].
  * Player initialization is timed, and the recovery window is armed only after
- * [AudioSession.ensureStarted] has returned. Mute and volume are remembered on
- * this owner and reapplied to each open; they do not stop the stream.
+ * [AudioSession.ensureStarted] has returned. A failure of construction or of
+ * that start, including a [LinkageError], publishes that the audio player is
+ * unavailable for the selection that is still current. It does not arm the
+ * window and does not enter the connection retry loop. Any other [Error] from
+ * initialization is not reported as that unavailable player. Mute and volume
+ * are remembered on this owner and reapplied to each open; they do not stop
+ * the stream.
  *
  * [currentAttempt] drops a generation that is not [attemptToken].
  */
@@ -135,9 +145,11 @@ internal class StationPlayback(
     /**
      * Factory for the native session.
      *
-     * Invoked on the worker from [readySession] when [session] is null. The
-     * resulting session is kept and reused across stations until [abandonSession]
-     * or [release]. A throw from the factory is an init failure.
+     * Invoked on the worker from [readySession] when [session] is null. A session
+     * that finishes [AudioSession.ensureStarted] is kept and reused until
+     * [abandonSession] or [release]. A throw from the factory, or a session that
+     * fails [AudioSession.ensureStarted], is not kept. The next selection calls
+     * this factory again.
      */
     private val sessions: () -> AudioSession,
     /**
@@ -234,8 +246,9 @@ internal class StationPlayback(
     /**
      * Station [status] describes. Updated with [status] on the UI thread.
      *
-     * Set from [activeUuid] at publish time. A selection that is superseded before
-     * the UI callback runs can still publish the uuid captured with that status.
+     * Set from [activeUuid] when the UI callback applies a status whose selection
+     * is still [newest]. A callback queued for a selection that was replaced or
+     * released before it runs does not write this field.
      */
     var stationId: String by mutableStateOf("")
         private set
@@ -323,10 +336,32 @@ internal class StationPlayback(
     /**
      * Native session, or null before the first successful [readySession] and after [abandonSession] or [release].
      *
-     * Touched on the worker except when [armAttemptBound] calls [AudioSession.stop]
-     * from the retry thread. Reused across stations.
+     * Read and written on the playback worker. The attempt-bound stop uses the
+     * session stored in the [AttemptLease], not this field.
      */
     private var session: AudioSession? = null
+
+    /**
+     * Play that [armAttemptBound] is allowed to stop, or null when no open is in progress.
+     *
+     * Installed on the worker immediately before [AudioSession.play] and cleared in
+     * [finishLease] after that play returns and any accepted stop has finished.
+     * The bound callback commits to a stop only while this reference is still the
+     * lease it captured. Guarded by [recoveryLock].
+     */
+    private var activeLease: AttemptLease? = null
+
+    /**
+     * Runs [AudioSession.stop] for an accepted attempt bound.
+     *
+     * One daemon thread named `station-playback-stop`. The retry scheduler only
+     * decides and submits, so a stop that blocks inside libvlc does not delay the
+     * recovery deadline. [release] shuts it down without interrupting a stop that
+     * has started. A second stop waits behind the first on this same thread.
+     */
+    private val attemptStop: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "station-playback-stop").apply { isDaemon = true }
+    }
 
     /**
      * Station captured by the latest [replace], including while a retry is waiting.
@@ -396,8 +431,11 @@ internal class StationPlayback(
     /**
      * Recovery-window deadline, or null when no window is armed.
      *
-     * Fires [onDeadline] after [PLAYBACK_RECOVERY_WINDOW_MS] from when it was scheduled,
-     * not from the monotonic [windowStart]. Those two clocks are different sources.
+     * Fires [onDeadline] after [PLAYBACK_RECOVERY_WINDOW_MS] on the retry timer,
+     * measured from when it was scheduled. The default [PlaybackClock] and
+     * [LiveRetryTiming] both use [System.nanoTime]. A test clock does not move
+     * when the test fires the timer. A late timer run does not extend retries;
+     * those re-check [nanosLeft].
      */
     private var pendingDeadline: RetryTicket? = null
 
@@ -412,7 +450,8 @@ internal class StationPlayback(
      * Per-attempt stop bound, or null.
      *
      * Replaced each time [armAttemptBound] runs. [clearWindowLocked] cancels it.
-     * The bound calls [AudioSession.stop] on the retry thread.
+     * A callback that has started still runs. It commits [AttemptLease.stopping]
+     * only while that lease is current, then [AudioSession.stop] runs on [attemptStop].
      */
     private var pendingBound: RetryTicket? = null
 
@@ -464,7 +503,7 @@ internal class StationPlayback(
      * [onUi] with the status just published. It is not invoked on the caller of
      * this method. There is no unregister.
      *
-     * @param observer Receives each status [publish] accepts. Not called for a publish skipped because [released] is set.
+     * @param observer Receives each status [publish] applies. Not called when that publish is skipped because the owner is released or the selection is no longer [newest].
      */
     internal fun observeStatus(observer: (PlaybackStatus) -> Unit) {
         synchronized(statusObservers) {
@@ -754,10 +793,13 @@ internal class StationPlayback(
      * The first caller sets [released]. A second caller returns without touching
      * the worker. The first caller cancels the retry and the window, increments
      * [attemptToken], clears [pending], and submits [AudioSession.release] to the
-     * worker. That submit is waited on for [RELEASE_WAIT_SECONDS]. A timeout or
-     * other [Exception] is traced. The worker task nulls [session] even when release
-     * throws. The worker and [retries] are then shut down. [retries.shutdown] is
-     * outside the catch; a throw from it propagates.
+     * worker. That submit is waited on for [RELEASE_WAIT_SECONDS]. A play that is
+     * still inside [finishLease] waits for an accepted attempt stop before this
+     * release runs, so stop and release are not concurrent. A timeout or other
+     * [Exception] is traced. The worker task nulls [session] even when release
+     * throws. The worker, [retries], and [attemptStop] are then shut down.
+     * [retries.shutdown] is outside the catch; a throw from it propagates.
+     * [attemptStop.shutdown] does not interrupt a stop that has already started.
      *
      * @throws Exception When [RetryTiming.shutdown] throws. Wait failures are caught and traced.
      */
@@ -788,6 +830,7 @@ internal class StationPlayback(
         } finally {
             worker.get().shutdown()
             retries.shutdown()
+            attemptStop.shutdown()
         }
     }
 
@@ -840,7 +883,15 @@ internal class StationPlayback(
      * Schedule [onDeadline] for [selection] after [PLAYBACK_RECOVERY_WINDOW_MS].
      *
      * The delay is the timer's delay, measured from this call. [nanosLeft] uses
-     * [clock] from [windowStart]. This method does not read [clock].
+     * [clock] from [windowStart]. This method does not read [clock]. The production
+     * timer is [LiveRetryTiming], whose scheduler measures delays with
+     * [System.nanoTime], the same source as the default [PlaybackClock]. A
+     * production deadline is therefore not early relative to [nanosLeft]. It can
+     * run late if this thread was busy. Retries do not use that lateness: they
+     * re-check [nanosLeft] before another open. When the deadline task does run,
+     * [onDeadline] closes the window if the selection is still waiting. A test
+     * timer can run the task without moving its injected clock; that is the
+     * scheduler signal, and the window closes.
      *
      * @param selection Window token passed through to [onDeadline].
      */
@@ -1102,39 +1153,114 @@ internal class StationPlayback(
     }
 
     /**
-     * Stop this attempt if it is still opening after [PLAYBACK_ATTEMPT_BOUND_MS].
+     * Stop [lease] if it is still the open attempt after [PLAYBACK_ATTEMPT_BOUND_MS].
      *
-     * The timer callback checks [currentAttempt], [heardPlaying], and the window.
-     * When those still match, it calls [AudioSession.stop] on the retry thread,
-     * not on the worker, then posts [listener.onFailed] with type `timeout` onto
-     * the worker. `timeout` is an opening type in [isConnectionOpening]. The previous
-     * bound ticket is cancelled when the new one is stored.
+     * The timer callback runs on the retry thread. Under [recoveryLock] it commits
+     * only when [activeLease] is still [lease], [currentAttempt] matches, playing
+     * has not been heard, the owner is not released, and the window is still
+     * [selection]. A callback that has already started is not retracted by
+     * [RetryTicket.cancel]; the lock is what makes the check and the commit one
+     * step. [AudioSession.stop] is then submitted to [attemptStop], which is not
+     * the retry thread and not the worker. The worker is inside [AudioSession.play]
+     * for this same lease, so the stop can interrupt that blocked open. [finishLease]
+     * on the worker waits until that stop returns before another play or a release
+     * uses the session. The failure callback is posted to the worker with this
+     * lease's generation. `timeout` is an opening type in [isConnectionOpening].
+     * The previous bound ticket is cancelled when the new one is stored. Cancelling
+     * it does not affect a task that has already passed this commit.
      *
-     * @param generation Attempt token [start] is about to pass to [AudioSession.play].
+     * @param lease Attempt and session this bound may stop.
      * @param selection Selection whose window must still be [windowSelection].
      */
-    private fun armAttemptBound(generation: Long, selection: Long) {
+    private fun armAttemptBound(lease: AttemptLease, selection: Long) {
         val ticket = retries.schedule(PLAYBACK_ATTEMPT_BOUND_MS) {
-            val current = synchronized(recoveryLock) {
-                currentAttempt(generation) && !heardPlaying && windowSelection == selection
+            val accepted = synchronized(recoveryLock) {
+                val owned = activeLease === lease &&
+                    currentAttempt(lease.generation) &&
+                    !heardPlaying &&
+                    !released.get() &&
+                    windowSelection == selection &&
+                    !lease.stopping
+                if (!owned) {
+                    false
+                } else {
+                    lease.stopping = true
+                    true
+                }
             }
-            if (!current) {
+            if (!accepted) {
                 return@schedule
             }
             DesktopTrace.event("playback attempt bound", traceFields() + " boundMs=$PLAYBACK_ATTEMPT_BOUND_MS")
-            // stop() runs on the retry thread. The failure callback is posted to the
-            // worker so it shares the listener's retry decision.
             try {
-                session?.stop()
-            } catch (ex: Exception) {
+                attemptStop.execute {
+                    try {
+                        lease.session.stop()
+                    } catch (ex: Exception) {
+                        DesktopTrace.event("playback stop failed", "error=${ex.javaClass.simpleName}")
+                    } finally {
+                        synchronized(recoveryLock) {
+                            lease.stopping = false
+                            wakeLeaseLocked()
+                        }
+                    }
+                }
+            } catch (ex: RejectedExecutionException) {
+                synchronized(recoveryLock) {
+                    lease.stopping = false
+                    wakeLeaseLocked()
+                }
                 DesktopTrace.event("playback stop failed", "error=${ex.javaClass.simpleName}")
             }
-            enqueue { listener.onFailed(generation, "timeout") }
+            enqueue { listener.onFailed(lease.generation, "timeout") }
         }
         synchronized(recoveryLock) {
             pendingBound?.cancel()
             pendingBound = ticket
         }
+    }
+
+    /**
+     * Wait until an accepted stop of [lease] has returned, then drop it if it is still active.
+     *
+     * Caller is the playback worker, after [AudioSession.play] returns. [recoveryLock]
+     * is released while waiting, so the stop thread can finish and wake this one.
+     * An interrupt stops the wait, restores the interrupt status, and still clears
+     * a lease that is no longer stopping. The worker is not interrupted in production.
+     */
+    private fun finishLease(lease: AttemptLease) {
+        synchronized(recoveryLock) {
+            while (lease.stopping) {
+                if (!waitLeaseLocked()) {
+                    break
+                }
+            }
+            if (activeLease === lease) {
+                activeLease = null
+            }
+        }
+    }
+
+    /**
+     * Wait for [wakeLeaseLocked]. Caller holds [recoveryLock].
+     *
+     * @return False when the wait was interrupted. The interrupt status is restored.
+     */
+    private fun waitLeaseLocked(): Boolean {
+        return try {
+            @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
+            (recoveryLock as Object).wait()
+            true
+        } catch (ex: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        }
+    }
+
+    /** Wake [finishLease]. Caller holds [recoveryLock]. */
+    private fun wakeLeaseLocked() {
+        @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
+        (recoveryLock as Object).notifyAll()
     }
 
     /**
@@ -1246,7 +1372,11 @@ internal class StationPlayback(
             return
         }
         DesktopTrace.event("playback opening", traceFields() + " initMs=$initMs")
-        armAttemptBound(generation, request.token)
+        val lease = AttemptLease(generation, audio)
+        synchronized(recoveryLock) {
+            activeLease = lease
+        }
+        armAttemptBound(lease, request.token)
         try {
             audio.setVolume(volume)
             audio.play(url, generation, station.name)
@@ -1257,8 +1387,11 @@ internal class StationPlayback(
         } catch (ex: Throwable) {
             // Error escapes the single worker and every later selection stays
             // queued. Drop the player that threw it and keep the worker.
+            finishLease(lease)
             abandonSession()
             failStart(generation, ex.javaClass.simpleName)
+        } finally {
+            finishLease(lease)
         }
     }
 
@@ -1351,15 +1484,26 @@ internal class StationPlayback(
     /**
      * Return the existing session, or create one and require [AudioSession.ensureStarted] to succeed.
      *
-     * Creation and [ensureStarted] run on the worker. [setListener] is called before
-     * [ensureStarted]. A thrown [Exception] or a non-null failure string from
-     * [ensureStarted] goes to [failInit] and this returns null. The failed object
-     * is not stored in [session]. [VlcAudioSession.ensureStarted] releases its own
-     * native objects before returning a failure name. A null [session] on the next
-     * request tries [sessions] again.
+     * Creation, [setListener], and [ensureStarted] run on the worker. A thrown
+     * [Exception] or [LinkageError] from the factory has no object to release.
+     * A thrown [Exception] or [LinkageError] from [setListener] or [ensureStarted]
+     * releases the object once; a throwable from that release is traced and does
+     * not replace the original failure. Those failures call [failInit] and return
+     * null. [LinkageError] covers a missing native library or a missing player
+     * class, including [UnsatisfiedLinkError] and [NoClassDefFoundError]. Any
+     * other [Error], including [OutOfMemoryError], releases the same way and is
+     * rethrown. [enqueue] traces that fatal error and does not publish
+     * player-unavailable. A non-null failure string is not released here:
+     * [VlcAudioSession.ensureStarted] already released its native objects before
+     * returning the name, and a second release would run that cleanup again.
+     * The failed object is not stored in [session], so the next request calls
+     * [sessions] again. [failInit] does not require a recovery window. This
+     * method does not arm one.
      *
-     * @param request Request whose token [failInit] compares with [newest] and [windowSelection].
+     * @param request Request whose token [failInit] compares with [newest].
      * @return The session to play, or null when init failed or reported a failure string.
+     * @throws Error When initialization fails with an error other than [LinkageError].
+     *        The partial session is released first. A throw from that release is traced.
      */
     private fun readySession(request: Request): AudioSession? {
         val existing = session
@@ -1371,40 +1515,68 @@ internal class StationPlayback(
         } catch (ex: Exception) {
             failInit(request, ex.javaClass.simpleName)
             return null
-        }
-        created.setListener(listener)
-        val failure = try {
-            created.ensureStarted()
-        } catch (ex: Exception) {
+        } catch (ex: LinkageError) {
             failInit(request, ex.javaClass.simpleName)
             return null
         }
-        if (failure != null) {
-            failInit(request, failure)
+        try {
+            created.setListener(listener)
+            val failure = created.ensureStarted()
+            if (failure != null) {
+                failInit(request, failure)
+                return null
+            }
+        } catch (ex: Exception) {
+            releaseAbandoned(created)
+            failInit(request, ex.javaClass.simpleName)
             return null
+        } catch (ex: LinkageError) {
+            releaseAbandoned(created)
+            failInit(request, ex.javaClass.simpleName)
+            return null
+        } catch (ex: Error) {
+            releaseAbandoned(created)
+            throw ex
         }
         session = created
         return created
     }
 
     /**
-     * Publish player-unavailable when this request is still the armed selection.
+     * Release a session that [readySession] will not keep.
      *
-     * The publish runs only when [request]'s token is still [newest], the owner is
-     * not released, and [windowSelection] already equals that token. [readySession]
-     * is called from [start] before [armRecoveryIfNeeded], and [replace] clears the
-     * window, so this guard fails for an init failure on a selection whose window
-     * has not been armed. In that case the method returns without publishing and
-     * without scheduling a retry. When the guard passes, the window is cleared,
-     * [attemptToken] increments, and the status is [PlaybackStatus.Failed] with
-     * `Audio player is unavailable.` That text does not set [PlaybackStatus.Failed.connectionTimeout].
+     * A throw from [AudioSession.release] is traced. It does not replace the
+     * failure the caller is about to publish or rethrow.
+     */
+    private fun releaseAbandoned(created: AudioSession) {
+        try {
+            created.release()
+        } catch (cleanup: Throwable) {
+            DesktopTrace.event("playback session abandoned", "error=${cleanup.javaClass.simpleName}")
+        }
+    }
+
+    /**
+     * Publish player-unavailable when [request] is still the current selection.
+     *
+     * Current means [request]'s token is still [newest] and the owner is not
+     * released. An armed [windowSelection] is not required: [readySession] runs
+     * before [armRecoveryIfNeeded], and initialization stays outside the
+     * connection window. A stale or released request returns without publishing
+     * and without changing the window, the attempt token, or the countdown.
+     * When the request is current, any window is cleared, [attemptToken]
+     * increments so the failed object is not treated as a live attempt, and
+     * [publish] is given this request's token. No retry is scheduled. The status
+     * is [PlaybackStatus.Failed] with `Audio player is unavailable.` That text
+     * does not set [PlaybackStatus.Failed.connectionTimeout]. The UI callback
+     * checks the token and [released] again when it runs.
      *
      * @param request Request that was being started.
      * @param error Failure type or exception simple name. Traced, not copied into [status].
      */
     private fun failInit(request: Request, error: String) {
         val current = synchronized(recoveryLock) {
-            if (request.token != newest.get() || released.get() || windowSelection != request.token) {
+            if (request.token != newest.get() || released.get()) {
                 false
             } else {
                 clearWindowLocked()
@@ -1416,7 +1588,7 @@ internal class StationPlayback(
             return
         }
         DesktopTrace.event("playback failed", traceFields() + " type=libvlc error=$error")
-        publish(PlaybackStatus.Failed("Audio player is unavailable."))
+        publish(PlaybackStatus.Failed("Audio player is unavailable."), request.token)
     }
 
     /**
@@ -1491,26 +1663,39 @@ internal class StationPlayback(
     }
 
     /**
-     * Publish [next] on [onUi] and update the one-shot timeout retry flag.
+     * Publish [next] on [onUi] when [selection] is still current.
      *
-     * Returns immediately when [released] is set, without changing the flag.
-     * Otherwise, under [recoveryLock], [acceptTimeoutRetry] becomes true only when
-     * [next] is a connection-timeout [PlaybackStatus.Failed]. The UI callback sets
-     * [status] and [stationId], clears [secondsRemaining] for playing and failed,
-     * and notifies [observeStatus] listeners. The flag is updated before [onUi] runs.
+     * Returns immediately when [released] is set, without changing
+     * [acceptTimeoutRetry]. [selection] defaults to [newest] at the call.
+     * [failInit] passes the request token instead, so a replacement that lands
+     * before this method reads [newest] is not treated as the failed selection.
+     * The UI callback checks [released] and [selection] again under
+     * [recoveryLock]. When either check fails, the callback returns without
+     * writing [status], [stationId], [secondsRemaining], or the timeout-retry
+     * flag. When it still matches, the flag becomes true only for a
+     * connection-timeout [PlaybackStatus.Failed], then the callback writes the
+     * status fields and notifies [observeStatus] listeners.
      *
      * @param next Phase to show. [PlaybackStatus.Idle] is not passed by this class after construction.
+     * @param selection [newest] value this status belongs to. Compared again inside [onUi].
      * @throws Exception When [onUi] throws. Not caught here.
      */
-    private fun publish(next: PlaybackStatus) {
+    private fun publish(next: PlaybackStatus, selection: Long = newest.get()) {
         if (released.get()) {
             return
         }
-        val uuid = activeUuid
-        synchronized(recoveryLock) {
-            acceptTimeoutRetry = next is PlaybackStatus.Failed && next.connectionTimeout
-        }
         onUi {
+            val uuid = synchronized(recoveryLock) {
+                if (released.get() || selection != newest.get()) {
+                    null
+                } else {
+                    acceptTimeoutRetry = next is PlaybackStatus.Failed && next.connectionTimeout
+                    activeUuid
+                }
+            } ?: return@onUi
+            if (released.get() || selection != newest.get()) {
+                return@onUi
+            }
             status = next
             stationId = uuid
             if (next is PlaybackStatus.Playing || next is PlaybackStatus.Failed) {
@@ -1714,6 +1899,24 @@ internal class StationPlayback(
 
         /** Not an opening retry. [PlaybackStatus.Failed] is published without [PlaybackStatus.Failed.connectionTimeout]. */
         FINAL,
+    }
+
+    /**
+     * One open that the attempt bound may interrupt.
+     *
+     * [session] is the player [start] passed to [AudioSession.play]. [stopping] is
+     * set under [recoveryLock] when the bound callback commits, and cleared on the
+     * stop thread after [AudioSession.stop] returns. [generation] is the attempt
+     * token. A newer play installs a different instance.
+     */
+    private class AttemptLease(
+        /** Attempt token [start] handed to [AudioSession.play]. */
+        val generation: Long,
+        /** Player this attempt is opening. Stop uses this reference, not [session]. */
+        val session: AudioSession,
+    ) {
+        /** True while [attemptStop] is inside [AudioSession.stop] for this lease. */
+        var stopping = false
     }
 
     /**

@@ -699,8 +699,10 @@ internal class AlbumCatalog(
      * [NetworkRetry.MaxDelayMs]. Each non-cancelled attempt is logged as
      * `catalog attempt` with the operation, the attempt numbers, whether another
      * try will follow, and the error or status. The URL is not logged.
-     * The last attempt is not marked retry, so the loop returns that fetch.
-     * The `result=failed` line after the loop is not reached while [NetworkRetry.MaxAttempts] is positive.
+     * A retryable result on the last allowed attempt also logs one
+     * `result=failed` line for that operation and then returns. A success, a
+     * cancellation, and a non-retryable rejection return with the per-attempt
+     * line only. [DesktopTrace.event] keeps its own stderr failure handling.
      *
      * @param operation `catalog-search` or `catalog-cover`, written on the attempt line.
      * @param url Address to pace and fetch.
@@ -731,6 +733,14 @@ internal class AlbumCatalog(
                 "operation=$operation attempt=${attempt + 1}/${NetworkRetry.MaxAttempts} retry=$retry reason=$reason",
             )
             if (!retry) {
+                // The per-attempt line already recorded this try. The summary is
+                // only for a retryable result that stopped because the budget ended.
+                if (catalogRetryable(fetched)) {
+                    DesktopTrace.event(
+                        "catalog attempt",
+                        "operation=$operation result=failed attempts=${NetworkRetry.MaxAttempts}",
+                    )
+                }
                 return fetched
             }
             val wait = NetworkRetry.waitMs(
@@ -739,7 +749,6 @@ internal class AlbumCatalog(
             )
             pause(wait)
         }
-        DesktopTrace.event("catalog attempt", "operation=$operation result=failed attempts=${NetworkRetry.MaxAttempts}")
         return last
     }
 /**
@@ -1260,9 +1269,6 @@ private fun catalogRetryable(fetched: LogoFetch): Boolean {
 
 
 private const val PACE_MS = 1_100L
-/** Not read. No request path in this file uses this value. */
-
-private const val IMMEDIATE_RETRY_MS = 5_000L
 /** Shortest memory hold for a `throttled` rejection. A smaller Retry-After is raised to this. */
 
 private const val MIN_THROTTLE_COOLDOWN_MS = 5_000L
