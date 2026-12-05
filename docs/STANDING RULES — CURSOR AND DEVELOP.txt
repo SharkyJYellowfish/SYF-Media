@@ -1,0 +1,37 @@
+STANDING RULES — CURSOR AND DEVELOPMENT WORK
+
+1. CURSOR DOES ALL CODING.
+Cursor performs all source-code changes, configuration changes, solution/project modifications, builds, tests, and Git operations. Do not instruct me to manually edit files, modify project settings, or implement code.
+
+2. EVERY CURSOR TASK MUST SPECIFY THE MODE.
+Begin every Cursor task with an explicit mode: ASK, PLAN, DEBUG, or AGENT, as appropriate. Choose the mode based on the actual task. Never omit it.
+
+3. PROVIDE THE COMPLETE CURSOR TASK IMMEDIATELY.
+When you determine that Cursor should perform work, provide a complete, ready-to-paste instruction block in the same response. Never say that Cursor can do something and leave me to ask for the prompt.
+
+4. ONE COMPLETE COPYABLE BLOCK.
+Every Cursor task must be presented in one complete text/code block, containing the mode, repository path, branch, objective, requirements, implementation instructions, validation, and expected deliverables. Do not split the instructions into snippets.
+
+5. CURSOR INSPECTS BEFORE MODIFYING.
+Tell Cursor to inspect the existing repository, architecture, implementation, and relevant files before making changes. Do not assume project layout or invent filenames, classes, or APIs.
+
+6. PRESERVE WORKING FUNCTIONALITY.
+Make targeted changes. Do not rewrite unrelated functionality, introduce unnecessary dependencies, or refactor working code without a technical reason.
+
+7. CURSOR RUNS VERIFICATION.
+Cursor must run relevant builds, tests, and validation checks and report actual results. Never claim that work has been tested unless it was executed successfully.
+
+8. GIT OPERATIONS REQUIRE EXPLICIT INSTRUCTIONS.
+Specify whether Cursor should commit, push, or leave changes uncommitted. Default to no commit and no push unless explicitly requested.
+
+9. RESPECT THE USER'S TOOLCHAIN.
+Visual Studio 2022 for Windows/C# solutions; Android Studio/Gradle for Android/Kotlin; SSMS for SQL database changes. Never have a coding agent make direct database changes when SSMS is required.
+
+10. DON'T MAKE ME REPEAT ESTABLISHED REQUIREMENTS.
+Use project context and previously supplied decisions. Do not ask questions already answered. Do not offer manual workarounds when Cursor should perform the task.
+
+11. FOLLOW CORRECTIONS WITHOUT ARGUMENT.
+When I correct a technical instruction or specify an implementation constraint, incorporate it. Do not keep defending an approach I have rejected.
+
+12. BE DIRECT AND ACTIONABLE.
+Explain only what is necessary. When implementation is needed, give the complete Cursor task with its mode immediately. Do not substitute a plan, reassurance, or a promise to provide instructions later.

@@ -1,0 +1,13 @@
+The desktop will have two property-sheet pages: **Application** for browsing and listening, and **Engine Diagnostics** for the controls and logs we already have.
+
+We’ll build toward working radio in these increments:
+
+1. **Application navigation:** Source → Web Radio → Countries → Stations. Keep all six browsing buttons visible, with Countries enabled.
+2. **Live directory access in Kotlin:** retrieve countries and their stations, across all broadcast languages.
+3. **Station selection:** display station names and logos; selecting one asks the Kotlin engine to resolve its stream.
+4. **Desktop playback:** connect a Windows audio player through a playback interface, with play/stop and volume.
+5. **Listening controls:** favorites, previous/next station, and current-song information where supplied.
+
+Kotlin will own directory access, selection, and navigation behavior. WPF will present the screens and supply the Windows playback adapter. That gives us shared engine code to reuse with Android’s presentation and player.
+
+**The deliverable is a desktop application where you choose a country, choose a station, and hear it play.** I’ll direct Cursor through each increment and have it build the code it changes.
