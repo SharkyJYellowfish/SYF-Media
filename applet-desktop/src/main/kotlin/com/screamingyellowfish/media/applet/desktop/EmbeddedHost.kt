@@ -15,11 +15,40 @@ import javax.swing.WindowConstants
  * first layout on the EDT and was the work between content assignment and parenting.
  */
 internal object EmbeddedHost {
+    /** Compose content. Null until the first successful embed creates it. Reused after hide. */
     private var view: AppletView? = null
+
+    /** Undecorated child frame. Null until the first embed. Disposed on [shutdown]. */
     private var frame: JFrame? = null
+
+    /** HWND of [frame]. Zero before creation and after [shutdown]. */
     private var childHwnd: Long = 0
+
+    /** Last parent passed to [ensureEmbedded]. Zero before the first embed and after [shutdown]. */
     private var parentHwnd: Long = 0
 
+    /**
+     * Creates the Compose child on first call and parents it under [parent].
+     * Later calls reuse the same frame and reparent it. Must run on the EDT.
+     * Refuses a parent whose client area is under 32 pixels on either axis.
+     * After parenting, checks that the child HWND belongs to this process and
+     * that the panel is at least 32 pixels wide. The ready line is printed here,
+     * on the EDT, with [println] and [System.out.flush], and without
+     * `synchronized(System.out)`. The normal caller is [DesktopRuntime.embed],
+     * which is waiting in [DesktopRuntime.invokeUi]. That wait ends only after
+     * this method returns, and the protocol thread writes the embed JSON after
+     * that. The ready line therefore precedes that request's JSON response by
+     * call order, not because this method holds the stdout lock.
+     * [DesktopRuntime.requestHide] is a different stdout writer. It locks
+     * [System.out] and can print `applet-desktop: request-hide` after this line
+     * and before the embed JSON if it runs in that gap. It cannot run on the EDT
+     * during this method, because the EDT is inside this method.
+     * [DesktopTrace] writes stderr, not this stream.
+     *
+     * @param parent Host container HWND.
+     * @return The child HWND now parented under [parent].
+     * @throws IllegalStateException when the parent or the resulting surface is degenerate, or the HWND owner is wrong.
+     */
     fun ensureEmbedded(parent: Long): Long {
         StartupWarmup.ensureNativeAndAwt()
         val parentSize = NativeWindows.clientSize(parent)
@@ -33,6 +62,7 @@ internal object EmbeddedHost {
             )
         }
 
+        // Create the frame once. addNotify realizes the peer so SetParent can run before a top-level show.
         if (frame == null) {
             DesktopTrace.event("before ComposePanel creation")
             val created = DesktopTrace.span("AppletView construction") {
@@ -113,11 +143,19 @@ internal object EmbeddedHost {
         return childHwnd
     }
 
+    /**
+     * Hides the child without destroying it. Browse state in [view] stays.
+     * A zero [childHwnd] is passed through to the native helper. Must run on the EDT.
+     */
     fun hide() {
         NativeWindows.setVisible(childHwnd, false)
         frame?.isVisible = false
     }
 
+    /**
+     * Shows the existing child again and refits it to [parentHwnd] when one was stored.
+     * Does nothing if [ensureEmbedded] has never created the frame. Must run on the EDT.
+     */
     fun show() {
         val window = frame ?: return
         window.isVisible = true
@@ -128,6 +166,11 @@ internal object EmbeddedHost {
         view?.component?.repaint()
     }
 
+    /**
+     * Disposes the frame, drops the HWND fields, and closes the trace.
+     * Called from the protocol thread after stdin closes, not from the EDT.
+     * A dispose failure is traced and does not stop the rest of the cleanup.
+     */
     fun shutdown() {
         DesktopTrace.event("EmbeddedHost shutdown")
         StartupProfiler.shutdown()

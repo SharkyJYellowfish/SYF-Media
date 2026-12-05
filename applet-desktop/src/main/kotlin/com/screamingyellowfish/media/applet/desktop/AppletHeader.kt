@@ -1,3 +1,7 @@
+/**
+ * Shared applet header on the 655×306 surface, and the station-playing header.
+ * Photo measurements and the differences between header variants are on [HeaderKind].
+ */
 package com.screamingyellowfish.media.applet.desktop
 
 import androidx.compose.foundation.Canvas
@@ -70,38 +74,105 @@ import androidx.compose.ui.unit.sp
  * gear 67. Title ink is y=25..38, so the cap height is about 14 px in a 73 px
  * header, mapped to 16 sp.
  */
-internal enum class HeaderKind { StationList, OnlineMenu, Countries, Titled }
+internal enum class HeaderKind {
+    /** Station list. Belgium List measurements. Later menu mockups do not change this variant. */
+    StationList,
 
+    /** Web Radio menu. The bordered return arrow is the only control. */
+    OnlineMenu,
+
+    /** Countries. The search mark and the gear are visible and do not open a screen. This variant is not used by the other screens. */
+    Countries,
+
+    /** Notices. Return arrow and the title passed to [AppletHeader]. Station playing uses [NowPlayingHeader]. This variant is the default of [AppletHeader]. */
+    Titled
+}
+
+/** Border color of the Web Radio menu's return control. */
 private val MockRule = Color(0xFF3A3A3A)
+
+/** Back-cell width for the Web Radio menu, from the 591-wide mapping in the [HeaderKind] notes. */
 private val MockBackWidth = 60.dp
+
+/** Source-cell width for the Web Radio menu, from that same mapping. */
 private val MockSourceWidth = 110.dp
+
+/** Gear-cell width for the Web Radio menu, from that same mapping. */
 private val MockGearWidth = 67.dp
+
+/** Ink used by the Web Radio menu header. */
 private val MockInk = Color.White
+
+/** Canvas size of [MockGear]. The menu notes map a 21×20 mark in a 63 px header to 16 dp. */
 private val MockGearSize = 16.dp
 
+/** Sizes for the shared header band. The Web Radio menu uses the `Mock*` widths instead. */
 internal object HeaderMetrics {
+    /** Left edge of the 591×52 band on the 655-wide surface. */
     val OriginX = 32.dp
+
+    /** Top edge of that band. */
     val OriginY = 22.dp
+
+    /** Band width. */
     val Width = 591.dp
+
+    /** Band height. */
     val Height = 52.dp
+
+    /** Y of the bottom rule. It is the last pixel of the band that starts at [OriginY]. */
     val RuleY = 73.dp
+
+    /** Back-cell width for the Belgium List return arrow. */
     val BackCellWidth = 74.dp
+
+    /** Source-cell width mapped from the Belgium List divider span. */
     val SourceCellWidth = 115.dp
+
+    /** Gear-cell width kept from the earlier Source still. */
     val GearCellWidth = 52.dp
+
+    /** Vertical divider thickness. */
     val DividerWidth = 1.dp
+
+    /** Gap from a divider to the title, mapped from the Belgium List photo. */
     val TitleInset = 11.dp
+
+    /** Size of the gold "Radio" line. */
     val EyebrowSize = 12.sp
+
+    /** Size of the title line under "Radio". The Belgium List notes map the cap height to 16 sp. */
     val TitleSize = 16.sp
+
+    /** Size of the "Source" label. */
     val SourceSize = 15.sp
+
+    /** Size of the "WEB" letters under the arcs. */
     val WebSize = 8.sp
+
+    /** Canvas size of [GearMark]. */
     val GearMark = 18.dp
+
+    /** Return-arrow stroke. The Belgium List notes map a 2 px stroke to 2 dp. */
     val ArrowStroke = 2.dp
 }
 
+/** Light ink for the shared header marks and titles. */
 private val HeaderInk = Color(0xFFF3F3F3)
+
+/** Gold for the "Radio" eyebrow. The Belgium List notes sample RGB 217, 192, 59. */
 private val HeaderGold = Color(0xFFD9C03B)
+
+/** Vertical rules and the bottom rule of the shared headers. */
 private val HeaderRule = Color(0xFF4A4A4A)
 
+/**
+ * Header text with line height equal to the font size, so stacked lines do not add extra leading.
+ *
+ * @param size font size and line height.
+ * @param color text color.
+ * @return the style.
+ */
 private fun headerText(size: androidx.compose.ui.unit.TextUnit, color: Color) = TextStyle(
     color = color,
     fontSize = size,
@@ -111,6 +182,9 @@ private fun headerText(size: androidx.compose.ui.unit.TextUnit, color: Color) = 
 /**
  * Station-playing header from Web-Station-Playing-Display.png.
  * The grid, Source, and gear are marks. They do not take a click.
+ * The bottom rule is drawn as `0xFFE6E6E6`, separate from [HeaderRule].
+ *
+ * @param onBack called when the return arrow is clicked.
  */
 @Composable
 internal fun NowPlayingHeader(onBack: () -> Unit) {
@@ -149,6 +223,9 @@ internal fun NowPlayingHeader(onBack: () -> Unit) {
     )
 }
 
+/**
+ * Four squares in an 18 dp canvas, with a 2 dp gap, drawn in [HeaderInk].
+ */
 @Composable
 private fun SelectionGrid() {
     Canvas(Modifier.size(18.dp)) {
@@ -166,6 +243,17 @@ private fun SelectionGrid() {
     }
 }
 
+/**
+ * Shared header. [HeaderKind.OnlineMenu] and [HeaderKind.Countries] draw their own rows and return.
+ * The remaining kinds use the back, source, title, sort, and gear cells described on [HeaderKind].
+ *
+ * @param title notice title. Read for [HeaderKind.Titled]. The other kinds that stay in this function draw their own title.
+ * @param showBack when true, [HeaderKind.Titled] and [HeaderKind.StationList] show the return arrow.
+ * @param showSettings when true, [HeaderKind.Titled] shows the gear. [HeaderKind.StationList] shows the gear either way.
+ * @param onBack called when the return arrow is clicked.
+ * @param kind which header to draw. Defaults to [HeaderKind.Titled].
+ * @param stationSort extra station-list control, drawn only for [HeaderKind.StationList] when non-null.
+ */
 @Composable
 internal fun AppletHeader(
     title: String,
@@ -242,6 +330,8 @@ internal fun AppletHeader(
  * Countries header on the shared 591×52 band. Back keeps the established
  * 74 dp cell and its pressed state. The search/list mark and the gear are
  * visible only; neither opens a screen.
+ *
+ * @param onBack called when the return arrow is clicked.
  */
 @Composable
 private fun CountriesHeader(onBack: () -> Unit) {
@@ -295,6 +385,12 @@ private fun SearchListMark() {
         val handleStart = Offset(center.x + radius * 0.62f, center.y + radius * 0.62f)
         val handleEnd = Offset(center.x + radius * 1.45f, center.y + radius * 1.45f)
         val axis = ((center.x - radius) + handleEnd.x) / 2f
+        /**
+         * Reflects [point] across the vertical axis of the glass and handle. Y stays put.
+         *
+         * @param point unmirrored glass or handle point.
+         * @return the mirrored point.
+         */
         fun mirror(point: Offset) = Offset(axis * 2f - point.x, point.y)
         val glass = mirror(center)
         drawCircle(HeaderInk, radius, glass, style = stroke)
@@ -319,6 +415,8 @@ private fun SearchListMark() {
  * Arrow ink from web-radio-source-title-bar-source-of-truth.png (header 63 px):
  * shaft y=22 x=26..57, head y=20..24, drop to y=35, stub x=43..57.
  * Scaled by 52/63 into this 60×52 cell. The path is not stretched to the cell.
+ *
+ * @param onBack called when the bordered return arrow is clicked.
  */
 @Composable
 private fun MockupHeader(onBack: () -> Unit) {
@@ -329,6 +427,7 @@ private fun MockupHeader(onBack: () -> Unit) {
             .background(Color.Black),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        // Remembered for this cell. The pressed fill and border are the only click feedback; indication is null.
         val pressed = remember { MutableInteractionSource() }
         val down = pressed.collectIsPressedAsState().value
         Box(
@@ -404,6 +503,11 @@ private fun RadioMast() {
             close()
         }
         drawPath(mast, Color.White)
+        /**
+         * Draws the two bracket arcs at [radius] around the hub.
+         *
+         * @param radius arc radius in pixels.
+         */
         fun arcs(radius: Float) {
             val box = radius * 2f
             val origin = Offset(hub.x - radius, hub.y - radius)
@@ -431,9 +535,22 @@ private fun RadioMast() {
     }
 }
 
+/**
+ * Return arrow for the Web Radio menu, in the 60×52 cell.
+ * The path coordinates are the dp positions from the menu header notes. The path is not stretched to the cell.
+ *
+ * @param color arrow ink.
+ */
 @Composable
 private fun MockReturnArrow(color: Color) {
     Canvas(Modifier.size(MockBackWidth, HeaderMetrics.Height)) {
+        /**
+         * Converts a dp point in this cell to canvas pixels.
+         *
+         * @param x horizontal dp.
+         * @param y vertical dp.
+         * @return the pixel offset.
+         */
         fun px(x: Float, y: Float) = Offset(x.dp.toPx(), y.dp.toPx())
         val path = Path().apply {
             moveTo(px(18f, 16.5f).x, px(18f, 16.5f).y)
@@ -452,8 +569,14 @@ private fun MockReturnArrow(color: Color) {
     }
 }
 
+/**
+ * Return cell for the shared headers. The pressed state fills the cell; there is no ripple.
+ *
+ * @param onBack called when the cell is clicked.
+ */
 @Composable
 private fun BackCell(onBack: () -> Unit) {
+    // Remembered for this cell. The pressed fill is the only click feedback; indication is null.
     val pressed = remember { MutableInteractionSource() }
     val down = pressed.collectIsPressedAsState().value
     Box(
@@ -468,6 +591,13 @@ private fun BackCell(onBack: () -> Unit) {
     }
 }
 
+/**
+ * Source label with either the WEB mark or the antenna icon.
+ * The click modifier is applied only when [onClick] is non-null. Callers in this file pass null.
+ *
+ * @param web true draws [WebMark]. False draws the antenna browse icon.
+ * @param onClick click handler, or null when the cell is only a mark.
+ */
 @Composable
 private fun SourceCell(web: Boolean, onClick: (() -> Unit)?) {
     Row(
@@ -492,6 +622,9 @@ private fun SourceCell(web: Boolean, onClick: (() -> Unit)?) {
     }
 }
 
+/**
+ * Gold "Radio" over "Online", using [HeaderMetrics.EyebrowSize] and [HeaderMetrics.TitleSize].
+ */
 @Composable
 private fun RadioOnlineTitle() {
     Column(Modifier.padding(start = HeaderMetrics.TitleInset)) {
@@ -511,6 +644,11 @@ private fun WebMark() {
             val stroke = Stroke(width = 1.15.dp.toPx(), cap = StrokeCap.Round)
             val cx = size.width / 2f
             val base = size.height
+            /**
+             * Draws one radio arc of [radius] standing on the bottom of the canvas.
+             *
+             * @param radius arc radius in pixels.
+             */
             fun arc(radius: Float) {
                 drawArc(
                     color = HeaderInk,
@@ -530,6 +668,9 @@ private fun WebMark() {
     }
 }
 
+/**
+ * One-pixel vertical rule in [HeaderRule].
+ */
 @Composable
 private fun Divider() {
     Box(
@@ -540,9 +681,22 @@ private fun Divider() {
     )
 }
 
+/**
+ * Return arrow for the 74×52 back cell.
+ * The path coordinates are the dp positions mapped in the [HeaderKind] notes.
+ *
+ * @param color arrow ink.
+ */
 @Composable
 private fun ReturnArrow(color: Color) {
     Canvas(Modifier.size(HeaderMetrics.BackCellWidth, HeaderMetrics.Height)) {
+        /**
+         * Converts a dp point in this cell to canvas pixels.
+         *
+         * @param x horizontal dp.
+         * @param y vertical dp.
+         * @return the pixel offset.
+         */
         fun px(x: Float, y: Float) = Offset(x.dp.toPx(), y.dp.toPx())
         val path = Path().apply {
             moveTo(px(18f, 15f).x, px(18f, 15f).y)

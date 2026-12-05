@@ -8,7 +8,17 @@ import org.junit.Test
 import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicInteger
 
+/**
+ * Track identity, recording selection, catalog cache and cooldown, and an optional live lookup.
+ */
 class AlbumArtworkTest {
+    /**
+     * Separate artist and title keep a ` - ` inside the artist. A combined string
+     * with one ` - ` splits into artist and title, including a parenthetical title.
+     * Two separators, or no separator, return null. The skip reason is
+     * `ambiguous-separator` for the two-separator string and `insufficient` for a
+     * string with no separator. A parsed identity has a null skip reason.
+     */
     @Test
     fun separateFieldsKeepADashAndACombinedStringSplitsOnlyOnce() {
         assertEquals(TrackIdentity("A - B", "Take It Easy"), trackIdentity("A - B", "Take It Easy", "ignored"))
@@ -21,6 +31,11 @@ class AlbumArtworkTest {
         assertNull(catalogSkipReason("Eagles", "Take It Easy", "unused"))
     }
 
+    /**
+     * [verifiedPlayerArtwork] returns empty when the artwork URL equals the stream URL,
+     * returns the artwork URL when it differs and the stored title equals the shown text,
+     * and returns empty when the stored title is different.
+     */
     @Test
     fun streamUrlIsNotVerifiedArtwork() {
         assertEquals(
@@ -47,6 +62,12 @@ class AlbumArtworkTest {
         )
     }
 
+    /**
+     * A plain title selects the studio recording and its compilation release.
+     * A live title selects the live recording. A remix title selects the remix recording.
+     * An instrumental title is rejected as `version`. The plain selection does not
+     * include the acoustic, live, or remix recording ids.
+     */
     @Test
     fun plainTitleMatchesTheStudioRecordingAndNotTheLiveOrRemixVersions() {
         val chosen = selectRecording(sampleRecordings(), TrackIdentity("Eagles", "Take It Easy")) as RecordingSelection.Chosen
@@ -65,6 +86,11 @@ class AlbumArtworkTest {
         assertTrue(plain.candidates.none { it.recordingId == "acoustic" || it.recordingId == "live" || it.recordingId == "remix" })
     }
 
+    /**
+     * A query for the named act before ` & ` matches the studio collaboration and not the live row.
+     * The same name as an alias matches with `alias`. Two studio recordings of one
+     * plain title both stay eligible, ordered by recording id, and the match is `exact`.
+     */
     @Test
     fun aCollaborationOrAliasMatchesAndSeveralRecordingsStayEligible() {
         val group = CatalogRecording(
@@ -103,6 +129,10 @@ class AlbumArtworkTest {
         assertEquals("exact", several.candidates.first().match)
     }
 
+    /**
+     * An Eagles selection does not include the other-artist or live recording.
+     * Bee Gees, and an Eagles tribute name, are rejected as `no-match`.
+     */
     @Test
     fun conflictingArtistsAndVersionsAreNotSelected() {
         val eagles = selectRecording(sampleRecordings(), TrackIdentity("Eagles", "Take It Easy")) as RecordingSelection.Chosen
@@ -114,6 +144,14 @@ class AlbumArtworkTest {
         )
     }
 
+    /**
+     * The first resolve of a sample document matches the studio recording and
+     * `rel-comp` after two fetches. The second resolve returns that same recording
+     * id and does not fetch again. A catalog that always returns 503 with a
+     * one-second Retry-After rejects as `throttled` without a cover request.
+     * A second resolve at the same clock does not search again. Moving the clock
+     * forward 60 seconds allows another search, which is still `throttled`.
+     */
     @Test
     fun repeatedMetadataUsesTheCachedCoverAndAFailureDoesNotReplaceTheLogo() {
         val calls = AtomicInteger()
@@ -163,6 +201,10 @@ class AlbumArtworkTest {
         assertTrue(searches > searchesDuringCooldown)
     }
 
+    /**
+     * Two catalog requests are queued and the newer job runs first.
+     * The only delivered value is the newer title. The older queued result is dropped.
+     */
     @Test
     fun aLateCatalogResultDoesNotReplaceTheCurrentTrack() {
         val queued = mutableListOf<Runnable>()
@@ -186,6 +228,11 @@ class AlbumArtworkTest {
         assertEquals(listOf("Night"), seen)
     }
 
+    /**
+     * Skipped unless the environment variable `SYF_LIVE_ART` is `1`.
+     * Resolves three fixed identities through [httpFetch] and an empty memory cache.
+     * A match must decode to a bitmap with a positive width. A rejection is printed and not failed.
+     */
     @Test
     fun liveLookupExamples() {
         assumeTrue(System.getenv("SYF_LIVE_ART") == "1")
@@ -230,10 +277,23 @@ class AlbumArtworkTest {
     }
 }
 
+/**
+ * Recordings parsed from [sampleJson].
+ *
+ * @return The fixture recordings.
+ */
 private fun sampleRecordings(): List<CatalogRecording> {
     return parseCatalogRecordings(sampleJson())
 }
 
+/**
+ * MusicBrainz-shaped document with five Take It Easy recordings: a studio
+ * compilation, a live album, a release titled Acoustic Sessions, a remix, and
+ * Eagles of Death Metal. The acoustic row's secondary type is Compilation;
+ * the acoustic token is in the release title.
+ *
+ * @return The JSON text.
+ */
 private fun sampleJson(): String {
     return """
         {"recordings":[
@@ -256,22 +316,55 @@ private fun sampleJson(): String {
     """.trimIndent()
 }
 
+/**
+ * Recording credited to Eagles, with an empty disambiguation and video false.
+ *
+ * @param id Recording id.
+ * @param title Recording title.
+ * @param releases Releases attached to it.
+ * @return The recording.
+ */
 private fun recording(id: String, title: String, releases: List<CatalogRelease>): CatalogRecording {
     return CatalogRecording(id, title, "", "Eagles", false, releases)
 }
 
+/**
+ * Release whose secondary types are [types].
+ *
+ * @param id Release id.
+ * @param title Release title.
+ * @param status Release status.
+ * @param types Secondary types.
+ * @return The release.
+ */
 private fun release(id: String, title: String, status: String, types: List<String>): CatalogRelease {
     return CatalogRelease(id, title, status, types)
 }
 
+/**
+ * In-memory [LogoCache] for catalog tests. A read returns bytes only when the stored signature matches.
+ */
 private class MemoryCatalogCache : LogoCache {
+    /** Signature and bytes stored for each cache id. */
     private val values = mutableMapOf<String, Pair<String, ByteArray>>()
 
+    /**
+     * @param uuid Cache id.
+     * @param signature Required signature.
+     * @return Stored bytes, or null on a miss or a signature mismatch.
+     */
     override fun read(uuid: String, signature: String): ByteArray? {
         val stored = values[uuid] ?: return null
         return if (stored.first == signature) stored.second else null
     }
 
+    /**
+     * Replaces any previous row for [uuid].
+     *
+     * @param uuid Cache id.
+     * @param signature Signature required by a later read.
+     * @param bytes Bytes returned by that read.
+     */
     override fun write(uuid: String, signature: String, bytes: ByteArray) {
         values[uuid] = signature to bytes
     }

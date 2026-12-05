@@ -1,3 +1,7 @@
+/**
+ * Offscreen station-list frames at 655×306.
+ * Logos are supplied by the test cache. The sort menu is opened with clicks. Pixel checks use the frames that are read back.
+ */
 package com.screamingyellowfish.media.applet.desktop
 
 import androidx.compose.ui.ImageComposeScene
@@ -29,9 +33,16 @@ import javax.imageio.ImageIO
 
 /**
  * Offscreen render of the production station list at the 655×306 surface.
- * Logos are omitted so the fallback cell is what gets drawn. No window is opened.
+ * One logo is stored for the playing row. The other rows keep the fallback cell. No window is opened.
+ *
+ * The playing row's logo is stored before the frame, so the render does not fetch it.
  */
 class StationListRenderTest {
+    /**
+     * Four station rows fit under the header, with logo, labels, badge, and playing mark.
+     * Opening the sort menu and choosing a row does not change the catalog snapshot order.
+     * The frame written after scrolling away and back is not decoded. The pixel checks use the first frame.
+     */
     @Test
     fun fourRowsFitWithLogosLabelsAndThePlayingMark() {
         System.setProperty("skiko.renderApi", "SOFTWARE")
@@ -56,6 +67,15 @@ class StationListRenderTest {
             StationLoader(
                 catalog = engine.stationCatalog,
                 directory = object : StationDirectory {
+                    /**
+                     * Unused. The render list is already in the catalog.
+                     *
+                     * @param countryCode unused.
+                     * @param offset unused.
+                     * @param limit unused.
+                     * @param cancelled unused.
+                     * @throws IllegalStateException always.
+                     */
                     override fun fetchPage(
                         countryCode: String,
                         offset: Int,
@@ -69,7 +89,15 @@ class StationListRenderTest {
                 onUi = { it.run() },
             ),
             playback,
+            /** Timing that never runs the idle-return task, so the rendered list stays put. */
             object : RetryTiming {
+                /**
+                 * Does not wait and does not run [task].
+                 *
+                 * @param delayMs ignored.
+                 * @param task ignored.
+                 * @return a ticket whose cancel does nothing.
+                 */
                 override fun schedule(delayMs: Long, task: () -> Unit): RetryTicket = RetryTicket { }
             },
         )
@@ -95,10 +123,12 @@ class StationListRenderTest {
         write(scene, "station-list-returned.png")
         scene.close()
         playback.release()
+        // The logo was stored before the frame, so drawing it did not call resolve.
         assertEquals(0, stationListLogos.resolveCount(playingLogo))
         assertEquals("playing", presenter.stationSnapshot.stations.first().uuid)
         assertEquals("sixth", presenter.stationSnapshot.stations.last().uuid)
 
+        // Samples on the first 655×306 frame. The assert messages name each region.
         val rendered = ImageIO.read(file.toFile())
         assertEquals(655, rendered.width)
         assertEquals(306, rendered.height)
@@ -129,6 +159,13 @@ class StationListRenderTest {
         assertTrue("selector shows the chosen sort", containsInk(genre, 470, 34, 560, 64))
     }
 
+    /**
+     * Press and release at ([x], [y]), then one frame.
+     *
+     * @param scene scene that receives the pointer.
+     * @param x pointer x.
+     * @param y pointer y.
+     */
     private fun click(scene: ImageComposeScene, x: Float, y: Float) {
         val point = Offset(x, y)
         scene.sendPointerEvent(PointerEventType.Press, point, button = PointerButton.Primary)
@@ -136,6 +173,14 @@ class StationListRenderTest {
         scene.render(System.nanoTime())
     }
 
+    /**
+     * Renders [scene] and writes `build/header-compare/[name]`.
+     *
+     * @param scene scene to render once.
+     * @param name file name.
+     * @return the written path.
+     * @throws IllegalStateException when Skia returns no PNG bytes.
+     */
     private fun write(scene: ImageComposeScene, name: String): Path {
         val image = scene.render(System.nanoTime())
         val data = image.encodeToData(EncodedImageFormat.PNG) ?: error("Skia did not encode the station list")
@@ -146,6 +191,12 @@ class StationListRenderTest {
         return file
     }
 
+    /**
+     * An 8×8 cyan PNG decoded as a station logo.
+     *
+     * @return the decoded bitmap.
+     * @throws IllegalStateException when [decodeStationLogo] returns null.
+     */
     private fun cyanLogo(): androidx.compose.ui.graphics.ImageBitmap {
         val painted = BufferedImage(8, 8, BufferedImage.TYPE_INT_RGB)
         val graphics = painted.createGraphics()
@@ -157,6 +208,17 @@ class StationListRenderTest {
         return decodeStationLogo(bytes.toByteArray()) ?: error("logo did not decode")
     }
 
+    /**
+     * One US catalog row. Codec and bitrate are fixed. The address uses [uuid].
+     *
+     * @param uuid station id.
+     * @param name station name.
+     * @param country directory country text.
+     * @param language directory language text.
+     * @param tags directory tags.
+     * @param faviconUrl logo address. Empty draws the fallback cell.
+     * @return the row.
+     */
     private fun row(
         uuid: String,
         name: String,
@@ -181,8 +243,28 @@ class StationListRenderTest {
         )
     }
 
+    /**
+     * RGB of ([x], [y]) without the alpha byte.
+     *
+     * @param image frame to sample.
+     * @param x sample x.
+     * @param y sample y.
+     * @return the color masked with `0xFFFFFF`.
+     */
     private fun color(image: BufferedImage, x: Int, y: Int) = image.getRGB(x, y) and 0xFFFFFF
 
+    /**
+     * Whether any pixel in the rectangle equals [expected].
+     * The right and bottom edges are excluded.
+     *
+     * @param image frame to scan.
+     * @param left left edge, inclusive.
+     * @param top top edge, inclusive.
+     * @param right right edge, exclusive.
+     * @param bottom bottom edge, exclusive.
+     * @param expected RGB without alpha.
+     * @return true when a matching pixel is found.
+     */
     private fun containsColor(image: BufferedImage, left: Int, top: Int, right: Int, bottom: Int, expected: Int): Boolean {
         for (y in top until bottom) {
             for (x in left until right) {
@@ -194,6 +276,17 @@ class StationListRenderTest {
         return false
     }
 
+    /**
+     * Whether the rectangle contains header ink `0xF3F3F3`.
+     * The right and bottom edges are excluded.
+     *
+     * @param image frame to scan.
+     * @param left left edge, inclusive.
+     * @param top top edge, inclusive.
+     * @param right right edge, exclusive.
+     * @param bottom bottom edge, exclusive.
+     * @return true when that ink is found.
+     */
     private fun containsInk(image: BufferedImage, left: Int, top: Int, right: Int, bottom: Int): Boolean {
         for (y in top until bottom) {
             for (x in left until right) {
@@ -205,6 +298,17 @@ class StationListRenderTest {
         return false
     }
 
+    /**
+     * Whether the rectangle contains a pixel whose red, green, and blue are each at least `0xA0`.
+     * The right and bottom edges are excluded.
+     *
+     * @param image frame to scan.
+     * @param left left edge, inclusive.
+     * @param top top edge, inclusive.
+     * @param right right edge, exclusive.
+     * @param bottom bottom edge, exclusive.
+     * @return true when such a pixel is found.
+     */
     private fun containsLight(image: BufferedImage, left: Int, top: Int, right: Int, bottom: Int): Boolean {
         for (y in top until bottom) {
             for (x in left until right) {
@@ -221,23 +325,54 @@ class StationListRenderTest {
     }
 }
 
+/** Session that reports playing as soon as [play] is called. */
 private class ReadySession : AudioSession {
+    /** Listener stored by [setListener]. [play] calls [AudioSessionListener.onPlaying]. */
     private var listener: AudioSessionListener? = null
 
+    /**
+     * No startup error.
+     *
+     * @return null.
+     */
     override fun ensureStarted(): String? = null
 
+    /**
+     * Reports [generation] as playing.
+     *
+     * @param streamUrl unused.
+     * @param generation passed to [AudioSessionListener.onPlaying].
+     * @param stationName unused.
+     */
     override fun play(streamUrl: String, generation: Long, stationName: String) {
         listener?.onPlaying(generation)
     }
 
+    /** Does not stop playback. */
     override fun stop() = Unit
 
+    /**
+     * Does not change volume.
+     *
+     * @param level unused.
+     */
     override fun setVolume(level: Int) = Unit
 
+    /**
+     * Does not change mute.
+     *
+     * @param muted unused.
+     */
     override fun setMuted(muted: Boolean) = Unit
 
+    /** Does not release a device. */
     override fun release() = Unit
 
+    /**
+     * Stores [listener] for [play].
+     *
+     * @param listener callback that receives playing and failure reports.
+     */
     override fun setListener(listener: AudioSessionListener) {
         this.listener = listener
     }

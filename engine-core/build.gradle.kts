@@ -1,3 +1,7 @@
+/**
+ * Shared engine bytecode. Java 11 class files so the desktop JBR and the Android
+ * app can both depend on this jar. No Android or Compose types.
+ */
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {

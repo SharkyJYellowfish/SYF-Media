@@ -1,3 +1,7 @@
+/**
+ * Optional Java Flight Recorder around the embed path.
+ * Ordinary runs do not start a recording. Opt in with the property or environment variable named below.
+ */
 package com.screamingyellowfish.media.applet.desktop
 
 import jdk.jfr.Configuration
@@ -15,8 +19,14 @@ import java.util.concurrent.atomic.AtomicReference
  * Enable with SYF_PROFILE_ADDNOTIFY=1 or -Dsyf.profile.addNotify=true.
  */
 internal object StartupProfiler {
+    /** The armed recording, or null when profiling is off or the recording has been taken. */
     private val recording = AtomicReference<Recording?>(null)
 
+    /**
+     * Whether this process asked for the addNotify profile.
+     *
+     * @return true when `syf.profile.addNotify` is `true`, or when `SYF_PROFILE_ADDNOTIFY` is `1` or `true` ignoring case.
+     */
     fun enabled(): Boolean {
         if (System.getProperty("syf.profile.addNotify") == "true") {
             return true
@@ -25,6 +35,12 @@ internal object StartupProfiler {
         return env == "1" || env.equals("true", ignoreCase = true)
     }
 
+    /**
+     * Starts a daemon that arms a recording when [enabled] is true.
+     * Returns immediately when profiling is off or a recording is already stored.
+     * The daemon uses the JFR `profile` configuration when that configuration loads, otherwise a short manual set.
+     * A race that finds another recording already stored closes the extra one. A failure is traced and not rethrown.
+     */
     fun startIfEnabled() {
         if (!enabled()) {
             return
@@ -70,6 +86,11 @@ internal object StartupProfiler {
         }
     }
 
+    /**
+     * Stops the armed recording on a daemon and writes `addNotify-session-<session>.jfr`.
+     * The directory is `%LOCALAPPDATA%/ScreamingYellowFish/SYF-Media/logs`, or `./ScreamingYellowFish/SYF-Media/logs` when `LOCALAPPDATA` is unset.
+     * No-op when nothing is armed. If [shutdown] takes the recording first, this returns without a dump.
+     */
     fun finishAsync() {
         val rec = recording.getAndSet(null) ?: return
         Thread({
@@ -96,6 +117,11 @@ internal object StartupProfiler {
         }
     }
 
+    /**
+     * Closes the armed recording without dumping it.
+     * No-op when nothing is armed. Exceptions from [Recording.close] are ignored.
+     * If this takes the reference, [finishAsync] does not dump that recording.
+     */
     fun shutdown() {
         val rec = recording.getAndSet(null) ?: return
         try {

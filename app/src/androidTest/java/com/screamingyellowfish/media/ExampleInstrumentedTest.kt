@@ -15,6 +15,7 @@ import org.junit.Assert.*
  */
 @RunWith(AndroidJUnit4::class)
 class ExampleInstrumentedTest {
+    /** Checks the installed package name. Does not open a screen or play audio. */
     @Test
     fun useAppContext() {
         // Context of the app under test.

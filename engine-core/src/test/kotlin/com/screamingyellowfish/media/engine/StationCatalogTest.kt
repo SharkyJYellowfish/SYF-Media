@@ -1,3 +1,8 @@
+/**
+ * StationCatalog paging without a directory or a clock.
+ * Each test drives start, nextBatch, applySuccess, applyFailure, and retry directly.
+ * [StationBatchSize] is the only page limit these tests accept.
+ */
 package com.screamingyellowfish.media.engine
 
 import org.junit.Assert.assertEquals
@@ -7,7 +12,12 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+/** Direct calls on one catalog. Pages are the [Page] fixtures below, not network responses. */
 class StationCatalogTest {
+    /**
+     * The first page, the following page, and the retry after that page fails all ask for [StationBatchSize].
+     * The failed page does not move the next offset, so the retry still starts at 8.
+     */
     @Test
     fun everyRequestUsesLimitEight() {
         val catalog = StationCatalog()
@@ -22,6 +32,10 @@ class StationCatalogTest {
         assertEquals(StationBatchSize, retry.limit)
     }
 
+    /**
+     * Three pages whose raw counts are 8, 8, and 3 produce offsets 0, 8, and 16.
+     * All 19 stations are kept, the snapshot is complete, and another batch is not offered.
+     */
     @Test
     fun nineteenRawRecordsUseOffsetsZeroEightSixteen() {
         val catalog = StationCatalog()
@@ -42,6 +56,10 @@ class StationCatalogTest {
         assertNull(catalog.nextBatch("US", pages.last().generation))
     }
 
+    /**
+     * A full second page followed by a raw-zero page completes the list.
+     * The empty page is still requested at offset 16, and the 16 stations from the first two pages remain.
+     */
     @Test
     fun sixteenRawRecordsStopAfterEmptyPage() {
         val catalog = StationCatalog()
@@ -60,6 +78,9 @@ class StationCatalogTest {
         assertEquals(StationCatalog.Status.Complete, catalog.snapshot("CA").status)
     }
 
+    /**
+     * A first page with raw count 0 is complete. No second batch is requested.
+     */
     @Test
     fun emptyFirstResponseStopsLoading() {
         val catalog = StationCatalog()
@@ -76,6 +97,11 @@ class StationCatalogTest {
         assertEquals(StationCatalog.Status.Complete, catalog.snapshot("DE").status)
     }
 
+    /**
+     * The next offset follows the raw row count, including rows dropped as duplicate uuids.
+     * Two unique stations from a raw count of 8 leave the offset at 8.
+     * The next page adds one new uuid from a raw count of 3, so the offset becomes 11 and loading is finished.
+     */
     @Test
     fun offsetAdvancesByRawRowsBeforeDedup() {
         val catalog = StationCatalog()
@@ -103,6 +129,10 @@ class StationCatalogTest {
         assertFalse(snap.hasMore)
     }
 
+    /**
+     * A page whose uuids are all already stored adds nothing and does not complete.
+     * The offset still advances by the raw count, and the following request uses that offset.
+     */
     @Test
     fun fullDuplicatePageAdvancesAndContinues() {
         val catalog = StationCatalog()
@@ -126,6 +156,10 @@ class StationCatalogTest {
         assertEquals(StationBatchSize, third.limit)
     }
 
+    /**
+     * A failed page leaves the stored stations and the next offset unchanged.
+     * Retry asks for the same offset. A later one-row page is appended and completes the list.
+     */
     @Test
     fun failedPageKeepsOffsetAndRows() {
         val catalog = StationCatalog()
@@ -152,6 +186,10 @@ class StationCatalogTest {
         assertEquals(StationCatalog.Status.Complete, catalog.snapshot("FR").status)
     }
 
+    /**
+     * After a failed page, [StationCatalog.start] for the same country returns more work
+     * at the failed offset. Stations already stored stay, status returns to loading, and the error is cleared.
+     */
     @Test
     fun reopeningAFailedCountryStartsAgainAndKeepsRows() {
         val catalog = StationCatalog()
@@ -167,6 +205,10 @@ class StationCatalogTest {
         assertNull(catalog.snapshot("US").error)
     }
 
+    /**
+     * Abandoning a country and starting another makes the first generation stale.
+     * A late success for the abandoned country is not applied. The new country's page is applied.
+     */
     @Test
     fun countryChangeRejectsStaleGeneration() {
         val catalog = StationCatalog()
@@ -196,6 +238,9 @@ class StationCatalogTest {
         assertEquals(listOf("berlin"), catalog.snapshot("DE").stations.map { it.uuid })
     }
 
+    /**
+     * A completed country is not fetched again. [StationCatalog.start] returns null and the stored station remains.
+     */
     @Test
     fun completedListIsCachedForReopen() {
         val catalog = StationCatalog()
@@ -211,6 +256,15 @@ class StationCatalogTest {
         assertEquals(1, catalog.snapshot("IE").stations.size)
     }
 
+    /**
+     * Applies [pages] in order until [StationCatalog.nextBatch] returns null.
+     * The page list must be long enough for every request the catalog makes.
+     *
+     * @param catalog catalog under test.
+     * @param country country code passed to start and apply.
+     * @param pages successes, in request order. [Page.raw] is the raw count, which may differ from the station list size.
+     * @return one record per request, including the offset and generation before that page was applied.
+     */
     private fun drain(catalog: StationCatalog, country: String, pages: List<Page>): List<Request> {
         val requests = mutableListOf<Request>()
         var current = catalog.start(country)
@@ -232,14 +286,42 @@ class StationCatalogTest {
         return requests
     }
 
+    /**
+     * One successful directory page.
+     *
+     * @property stations rows kept after the catalog's uuid merge. May be shorter than [raw].
+     * @property raw server row count. The catalog advances its offset by this, not by [stations].
+     */
     private data class Page(val stations: List<Station>, val raw: Int)
 
+    /**
+     * One request [drain] observed.
+     *
+     * @property offset catalog offset before the page was applied.
+     * @property limit requested page size.
+     * @property raw raw count of the page that answered this request.
+     * @property generation generation on the work item.
+     */
     private data class Request(val offset: Int, val limit: Int, val raw: Int, val generation: Long)
 
+    /**
+     * [StationBatchSize] stations whose uuids are [prefix] plus 1 through the batch size.
+     *
+     * @param prefix characters placed before each index.
+     * @return the stations, in index order.
+     */
     private fun eight(prefix: String): List<Station> {
         return (1..StationBatchSize).map { station("$prefix$it") }
     }
 
+    /**
+     * A station with empty directory fields, country `US`, codec `MP3`, and bitrate 128.
+     * Those fields are not what these tests assert.
+     *
+     * @param uuid station id. Also the name when [name] is omitted.
+     * @param name display name.
+     * @return the station.
+     */
     private fun station(uuid: String, name: String = uuid): Station {
         return Station(uuid, name, "US", "", "", "", "", "MP3", 128)
     }

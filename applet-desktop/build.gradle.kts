@@ -11,17 +11,20 @@ plugins {
     application
 }
 
+// Class files stay on Java 11. A newer JVM can still run the installed distribution.
 java {
     sourceCompatibility = JavaVersion.VERSION_11
     targetCompatibility = JavaVersion.VERSION_11
 }
 
+// Same 11 bytecode target as the Java compatibility block.
 kotlin {
     compilerOptions {
         jvmTarget.set(JvmTarget.JVM_11)
     }
 }
 
+// installDist entry. The host starts this class from the distribution's lib directory.
 application {
     mainClass.set("com.screamingyellowfish.media.applet.desktop.MainKt")
 }

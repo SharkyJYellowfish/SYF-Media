@@ -1,3 +1,9 @@
+/**
+ * Now-playing layout for the desktop applet. Clicks go to [WebRadioPresenter].
+ * This file does not own the player or the station directory. The station logo
+ * and the track cover are separate loads. The star and More marks are drawn
+ * and do not receive clicks. Header Back changes the screen and leaves playback running.
+ */
 package com.screamingyellowfish.media.applet.desktop
 
 import androidx.compose.foundation.Canvas
@@ -53,17 +59,29 @@ import javax.swing.SwingUtilities
 import kotlin.math.cos
 import kotlin.math.sin
 
+/** Light ink for now-playing text and transport glyphs. */
 private val PlayingInk = Color(0xFFF3F3F3)
+/** Hairline around the transport group and between its cells. */
 private val PlayingRule = Color(0xFFE6E6E6)
+/** Filled portion of the volume track. */
 private val VolumeCyan = Color(0xFF3DDCFF)
+/** Unfilled portion of the volume track. */
 private val VolumeTrack = Color(0xFF5A5A5A)
+/** Skip and speaker glyph width inside a transport cell. */
 private val TransportIconWidth = 36.dp
+/** Skip and speaker glyph height inside a transport cell. */
 private val TransportIconHeight = 28.dp
+/** Volume slider width, centered on the 655 dp surface. */
 private val VolumeSliderWidth = 180.dp
 
 /**
- * Approved station-playing arrangement on the existing 655×306 surface.
- * Pictured controls are drawn only. Header Back leaves playback running.
+ * Now-playing screen for [screen] on the 655×306 surface.
+ * Back, retry, List, previous, mute, next, and the volume slider call [presenter].
+ * The star and More marks are drawn and do not receive clicks. Header Back
+ * changes the engine screen and leaves playback running.
+ *
+ * @param screen Detail identity. The station row is looked up in the presenter's snapshot.
+ * @param presenter Navigation and playback owner. Read during composition on the EDT.
  */
 @Composable
 internal fun StationPlaying(screen: AppScreen.StationDetail, presenter: WebRadioPresenter) {
@@ -93,6 +111,33 @@ internal fun StationPlaying(screen: AppScreen.StationDetail, presenter: WebRadio
     )
 }
 
+/**
+ * Layout for now playing. Callers that are not the live presenter, such as previews,
+ * pass the callbacks they want. Empty callbacks leave the connected controls inert.
+ * The star and More marks stay non-interactive in every caller.
+ *
+ * @param name Station title, or the country name when the catalog row is missing.
+ * @param genres One line from tags. Empty hides the line.
+ * @param nowPlaying Stream text. Empty hides the line.
+ * @param status Playback phase used for the indicator and status sentence.
+ * @param secondsRemaining Countdown seconds, or null when no countdown is showing.
+ * @param logoUrl Favicon URL. Empty skips a directory favicon and still allows homepage lookup.
+ * @param onBack Header Back. Does not stop playback.
+ * @param stationUuid Catalog uuid. Empty when the row is missing. Keys the logo request.
+ * @param homepage Station home page used as a logo fallback.
+ * @param artworkUrl Player artwork URL. Blank means no direct image URL.
+ * @param trackArtist Separate artist field. Empty when the player did not supply one.
+ * @param trackSong Separate title field. Empty when the player did not supply one.
+ * @param catalogLookup True when a missing artwork URL may ask the album catalog.
+ * @param onRetry Pressed from the timeout indicator.
+ * @param onList Pressed from the List control. Returns to the originating list.
+ * @param onPrevious Previous station in the loaded country list.
+ * @param onNext Next station in the loaded country list.
+ * @param muted True draws the speaker with a slash and remembers volume.
+ * @param onMute Toggles mute without stopping playback.
+ * @param volume Application volume, 0 through 100.
+ * @param onVolume Called with the new level while the slider is dragged.
+ */
 @Composable
 internal fun StationPlayingContent(
     name: String,
@@ -232,6 +277,17 @@ internal fun StationPlayingContent(
     )
 }
 
+/**
+ * Station favicon behind the track cover. One [StationArtwork] is remembered for
+ * the composition. [DisposableEffect] restarts when the uuid, favicon, or homepage
+ * changes, clears the bitmap first, and cancels the previous request on dispose.
+ * A newer load inside that artwork drops the older result.
+ *
+ * @param uuid Station uuid. Remember key for the bitmap and the request.
+ * @param name Station name passed to logo resolution.
+ * @param faviconUrl Directory favicon. Empty is allowed.
+ * @param homepage Homepage fallback. Empty is allowed.
+ */
 @Composable
 private fun StationLogo(uuid: String, name: String, faviconUrl: String, homepage: String) {
     var image by remember(uuid) { mutableStateOf<ImageBitmap?>(null) }
@@ -259,6 +315,19 @@ private fun StationLogo(uuid: String, name: String, faviconUrl: String, homepage
     )
 }
 
+/**
+ * Track image drawn over the station logo. The remembered bitmap key includes
+ * the now-playing text and artwork URL so a new track does not keep the previous picture.
+ * Catalog lookup runs only when [catalogLookup] is true or [artworkUrl] is non-blank.
+ * Leaving composition cancels the in-flight artwork request.
+ *
+ * @param stationUuid Station uuid passed into the artwork request.
+ * @param nowPlaying Combined stream text. Used when artist and song were not split.
+ * @param trackArtist Separate artist, or empty.
+ * @param trackSong Separate title, or empty.
+ * @param artworkUrl Direct image URL, or blank.
+ * @param catalogLookup True allows a catalog search when there is no direct URL.
+ */
 @Composable
 private fun TrackCover(
     stationUuid: String,
@@ -323,6 +392,14 @@ private fun TrackCover(
     )
 }
 
+/**
+ * Decodes logo or artwork bytes into a Compose bitmap. ICO payloads are reduced
+ * to an embedded PNG first. A decode failure is traced with a short kind and returns null.
+ *
+ * @param bytes Encoded image, or an ICO container.
+ * @param source Trace label such as directory, catalog, or track. Not a URL.
+ * @return The bitmap, or null when Skia rejects the bytes.
+ */
 internal fun decodeStationLogo(bytes: ByteArray, source: String = "directory"): ImageBitmap? {
     val payload = embeddedPng(bytes) ?: bytes
     val image = try {
@@ -341,6 +418,12 @@ internal fun decodeStationLogo(bytes: ByteArray, source: String = "directory"): 
     return image
 }
 
+/**
+ * Short type name for a failed decode trace. Looks at magic bytes only.
+ *
+ * @param bytes Payload that failed to decode.
+ * @return png, jpeg, gif, ico, markup, or other.
+ */
 private fun logoKind(bytes: ByteArray): String {
     return when {
         bytes.size >= 8 && bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() -> "png"
@@ -352,6 +435,14 @@ private fun logoKind(bytes: ByteArray): String {
     }
 }
 
+/**
+ * Status sentence under the title. Playing and failures return their own text
+ * with no countdown. Opening and reconnecting append `Ns` when [secondsRemaining] is positive.
+ *
+ * @param status Current playback phase.
+ * @param secondsRemaining Remaining seconds, or null when the countdown is hidden.
+ * @return The single status line.
+ */
 private fun playbackStatusText(status: PlaybackStatus, secondsRemaining: Int?): String {
     val label = when (status) {
         PlaybackStatus.Idle, PlaybackStatus.Opening -> "Opening…"
@@ -366,6 +457,7 @@ private fun playbackStatusText(status: PlaybackStatus, secondsRemaining: Int?): 
     return "$label ${seconds}s"
 }
 
+/** Small WEB outline beside the artwork. Not clickable. */
 @Composable
 private fun WebBadge() {
     Box(
@@ -376,6 +468,11 @@ private fun WebBadge() {
     }
 }
 
+/**
+ * Outline star. Drawn only; favorites are not wired, so this has no click handler.
+ *
+ * @param modifier Size and position of the star slot.
+ */
 @Composable
 private fun StarMark(modifier: Modifier) {
     Canvas(modifier) {
@@ -398,6 +495,12 @@ private fun StarMark(modifier: Modifier) {
     }
 }
 
+/**
+ * List control under the artwork. Click calls [onClick], which returns to the
+ * originating station list without stopping playback.
+ *
+ * @param onClick Invoked on press. No ripple is drawn.
+ */
 @Composable
 private fun ListMark(onClick: () -> Unit) {
     Column(
@@ -421,6 +524,7 @@ private fun ListMark(onClick: () -> Unit) {
     }
 }
 
+/** More glyph. Drawn only; no click handler is attached. */
 @Composable
 private fun MoreMark() {
     Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(56.dp)) {
@@ -435,6 +539,14 @@ private fun MoreMark() {
     }
 }
 
+/**
+ * Previous, mute, and next in one bordered row. Each cell calls its callback.
+ *
+ * @param muted True draws the muted speaker.
+ * @param onPrevious Previous station.
+ * @param onMute Toggle mute.
+ * @param onNext Next station.
+ */
 @Composable
 private fun TransportMark(
     muted: Boolean,
@@ -456,6 +568,7 @@ private fun TransportMark(
     }
 }
 
+/** Vertical hairline between transport cells. */
 @Composable
 private fun TransportDivider() {
     Box(Modifier.width(1.dp).height(48.dp)) {
@@ -465,6 +578,12 @@ private fun TransportDivider() {
     }
 }
 
+/**
+ * One 72×48 transport hit target. [onClick] runs on press. [icon] is centered and is not itself clickable.
+ *
+ * @param onClick Cell action.
+ * @param icon Glyph drawn in the cell.
+ */
 @Composable
 private fun TransportCell(onClick: () -> Unit, icon: @Composable () -> Unit) {
     Box(
@@ -479,6 +598,12 @@ private fun TransportCell(onClick: () -> Unit, icon: @Composable () -> Unit) {
     }
 }
 
+/**
+ * Double triangle and a bar. [forward] points the triangles right and puts the bar on the right.
+ *
+ * @param forward True for next, false for previous.
+ * @param modifier Icon bounds.
+ */
 @Composable
 private fun SkipMark(forward: Boolean, modifier: Modifier) {
     Canvas(modifier) {
@@ -490,6 +615,12 @@ private fun SkipMark(forward: Boolean, modifier: Modifier) {
         val barW = 1.5.dp.toPx()
         val content = triW * 2f + gap * 2f + barW
         val origin = (size.width - content) / 2f
+        /**
+         * Filled triangle from a vertical base to [tipX]. The top and bottom follow the icon's 8% inset.
+         *
+         * @param baseX x of the vertical edge.
+         * @param tipX x of the point. A larger value points right.
+         */
         fun triangle(baseX: Float, tipX: Float) {
             val path = Path().apply {
                 moveTo(baseX, top)
@@ -514,6 +645,12 @@ private fun SkipMark(forward: Boolean, modifier: Modifier) {
     }
 }
 
+/**
+ * Speaker glyph. [muted] draws a slash instead of the sound arcs.
+ *
+ * @param muted True when playback is silenced.
+ * @param modifier Icon bounds.
+ */
 @Composable
 private fun SpeakerMark(muted: Boolean, modifier: Modifier) {
     Canvas(modifier) {
@@ -548,6 +685,12 @@ private fun SpeakerMark(muted: Boolean, modifier: Modifier) {
         val wave = Stroke(width = 1.35.dp.toPx(), cap = StrokeCap.Round)
         val inner = size.width * 0.15f
         val outer = size.width * 0.34f
+        /**
+         * One sound arc opening to the right, centered on the speaker mouth.
+         * The sweep is 84 degrees starting at -42 degrees.
+         *
+         * @param radius arc radius in pixels.
+         */
         fun arc(radius: Float) {
             drawArc(
                 color = PlayingInk,
@@ -564,6 +707,14 @@ private fun SpeakerMark(muted: Boolean, modifier: Modifier) {
     }
 }
 
+/**
+ * Volume track from 0 to 100. Presses and drags call [onLevel] with the position
+ * along the track. The quiet and loud speakers are marks, not buttons.
+ *
+ * @param level Current level, coerced into 0..100 for drawing.
+ * @param onLevel New level while the pointer is down.
+ * @param modifier Slider bounds, including the end speakers.
+ */
 @Composable
 private fun VolumeSlider(level: Int, onLevel: (Int) -> Unit, modifier: Modifier) {
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
@@ -598,10 +749,24 @@ private fun VolumeSlider(level: Int, onLevel: (Int) -> Unit, modifier: Modifier)
     }
 }
 
+/**
+ * Pointer handler for the volume track. The down position sets the level immediately.
+ * Each drag update consumes the change and sets the level again. The key is [onLevel],
+ * so a new callback restarts the gesture detector.
+ *
+ * @param onLevel Receives 0 through 100.
+ * @return This modifier plus the gesture.
+ */
 private fun Modifier.volumeInput(onLevel: (Int) -> Unit): Modifier {
     return pointerInput(onLevel) {
         awaitEachGesture {
             val down = awaitFirstDown()
+            /**
+             * Maps a pointer x in this component to a level from 0 through 100 and calls [onLevel].
+             * A 6.dp thumb inset at each end is outside the travel.
+             *
+             * @param x pointer x in pixels.
+             */
             fun apply(x: Float) {
                 val thumb = 6.dp.toPx()
                 val travel = (size.width - thumb * 2f).coerceAtLeast(1f)
@@ -617,6 +782,12 @@ private fun Modifier.volumeInput(onLevel: (Int) -> Unit): Modifier {
     }
 }
 
+/**
+ * Small speaker at a volume-slider end. [loud] adds one arc. Not clickable.
+ *
+ * @param loud True for the right-hand speaker.
+ * @param modifier Icon bounds.
+ */
 @Composable
 private fun MiniSpeaker(loud: Boolean, modifier: Modifier) {
     Canvas(modifier) {

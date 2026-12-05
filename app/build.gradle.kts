@@ -1,3 +1,8 @@
+/**
+ * Android application module. Compose is enabled. The phone UI is still the
+ * template shell; desktop playback lives in applet-desktop. Release shrinking
+ * keeps AndroidX and Kotlin. Java 11 matches engine-core.
+ */
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)

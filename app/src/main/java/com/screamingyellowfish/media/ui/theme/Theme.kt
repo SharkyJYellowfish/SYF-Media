@@ -11,12 +11,14 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalContext
 
+/** Static dark scheme used when dynamic color is off or the API is below 31. */
 private val DarkColorScheme = darkColorScheme(
     primary = Purple80,
     secondary = PurpleGrey80,
     tertiary = Pink80
 )
 
+/** Static light scheme. The commented overrides are unused template samples. */
 private val LightColorScheme = lightColorScheme(
     primary = Purple40,
     secondary = PurpleGrey40,
@@ -33,6 +35,14 @@ private val LightColorScheme = lightColorScheme(
     */
 )
 
+/**
+ * Applies Material 3. On API 31 and above, [dynamicColor] uses the wallpaper scheme.
+ * Otherwise [darkTheme] selects the static purple schemes. [Typography] supplies type.
+ *
+ * @param darkTheme Follows the system when the caller uses the default.
+ * @param dynamicColor True requests a wallpaper scheme on Android 12 and newer.
+ * @param content Composables that read MaterialTheme.
+ */
 @Composable
 fun SYFMediaTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),

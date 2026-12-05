@@ -1,3 +1,10 @@
+/**
+ * HTTP fetch of station-logo bytes, and the same fetch models reused for track
+ * artwork. A station logo fills [StationLogoRequest] with the directory fields.
+ * A direct cover puts the image URL in `faviconUrl` and `verified` in `homepage`.
+ * A catalog search puts the artist in `name`, the title in `faviconUrl`, and
+ * `catalog` in `homepage`. Decoding and row subscriptions are not done here.
+ */
 package com.screamingyellowfish.media.applet.desktop
 
 import com.screamingyellowfish.media.applet.desktop.radio.NetworkRetry
@@ -10,39 +17,116 @@ import java.nio.file.Path
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicReference
 
+/**
+ * Identity passed to logo resolution and, by reuse, to track artwork.
+ * A station logo uses these fields as named. A direct cover puts the image URL
+ * in [faviconUrl] and `verified` in [homepage]. A catalog search puts the artist
+ * in [name], the title in [faviconUrl], and `catalog` in [homepage].
+ */
 internal data class StationLogoRequest(
+    /** Station uuid. Empty skips the station-logo disk cache. Artwork uses a hash as the cache id instead. */
     val uuid: String,
+    /** Station name, or the catalog artist when [homepage] is `catalog`. */
     val name: String,
+    /** Directory favicon, a direct artwork URL, or the catalog title. */
     val faviconUrl: String,
+    /** Station homepage, or the literal `verified` or `catalog` for track artwork. */
     val homepage: String,
 )
 
+/**
+ * Image bytes a resolver accepted, with the source token later passed to the decoder.
+ */
 internal data class ResolvedLogo(
+    /** Bytes not yet decoded. */
     val bytes: ByteArray,
+    /**
+     * Caller-defined token. [resolveStationLogo] uses `cache`, `directory`, or `site-icon`.
+     * Track and catalog callers use `track` and `catalog`.
+     */
     val source: String,
 )
 
+/**
+ * One HTTP result from [httpFetch] or from a test double.
+ * [httpFetch] leaves [bytes] empty unless it finished a 2xx body.
+ */
 internal class LogoFetch(
+    /** Response status, or 0 when no status was reached. */
     val status: Int,
+    /** Media type with parameters removed, trimmed and lowercased, or empty. */
     val contentType: String,
+    /** Body bytes supplied with this result. */
     val bytes: ByteArray,
+    /** URL after redirects followed inside this one fetch. */
     val finalUrl: String,
+    /**
+     * When true, and an attempt remains, [fetchWithAttempts] waits and requests the same URL again.
+     * [httpFetch] sets this for a non-2xx status and for an [java.io.IOException].
+     */
     val transient: Boolean,
+    /**
+     * Failure token, or empty when the caller should report [status].
+     * The token `cancelled` makes [fetchWithAttempts] return before it logs the attempt.
+     */
     val error: String,
+    /**
+     * Milliseconds from a numeric Retry-After, or 0.
+     * Logo retries do not read this. [AlbumCatalog] does.
+     */
     val retryAfterMs: Long = 0,
 )
 
+/**
+ * Byte store keyed by an id and a signature. A different stored signature is a miss.
+ * This type does not prescribe logging. [FileLogoCache] swallows I/O failures without a trace.
+ */
 internal interface LogoCache {
+    /**
+     * @param uuid Cache id. Station logos use the station uuid. Artwork and the catalog use a content hash.
+     * @param signature Expected signature. A stored value that differs is a miss.
+     * @return Stored bytes, or null on a miss.
+     */
     fun read(uuid: String, signature: String): ByteArray?
 
+    /**
+     * Stores [bytes] and records [signature] for [uuid].
+     *
+     * @param uuid Cache id.
+     * @param signature Signature written with the bytes.
+     * @param bytes Payload to store.
+     */
     fun write(uuid: String, signature: String, bytes: ByteArray)
 }
 
 /**
- * Directory favicon first. A homepage icon is used only when that page
- * identifies the station, so a parked or unrelated site cannot supply artwork.
- * Successful bytes are cached. Transport and HTTP failures, including 404, are tried up to five times.
- * [cancelled] stops the attempt so a newer station is not kept waiting.
+ * Directory favicon first. A homepage response that is already image bytes is
+ * kept when [sameSite] accepts the final host. An HTML homepage supplies icons
+ * only after [siteIdentifiesStation] accepts the page, so a parked or unrelated
+ * page cannot supply them. Bytes from either source are stored when
+ * [StationLogoRequest.uuid] is not empty. A cache hit for that uuid and
+ * [logoSignature] returns with source `cache` and does not fetch.
+ *
+ * Each URL goes through [fetchWithAttempts]: [com.screamingyellowfish.media.applet.desktop.radio.NetworkRetry.MaxAttempts]
+ * calls, the first plus another only while [LogoFetch.transient] is true.
+ * [httpFetch] marks statuses outside 200..299, including 404, as transient.
+ * `too-large`, `empty`, `rejected-scheme`, `redirect`, and a non-[java.io.IOException]
+ * are not transient and stop that URL. [cancelled] returns null so a newer station
+ * is not kept waiting. The wait is [com.screamingyellowfish.media.applet.desktop.radio.NetworkRetry.delayMs],
+ * not [LogoFetch.retryAfterMs].
+ *
+ * A cache hit, a cancellation, a cache read or write failure, and an HTML page
+ * with no accepted icon are not given their own result line. Attempt lines omit
+ * the URL. A kept logo is not logged as displayed. `rejected-scheme` is logged
+ * from [httpFetch] and not again from [traceFetchFailure].
+ *
+ * @param request Station uuid, name, favicon, and homepage.
+ * @param fetch One HTTP call. Tests pass a script. Production passes [httpFetch].
+ * @param cache Signature-checked byte store. A read miss continues to the network.
+ * @param cancelled When true, the current step returns null.
+ * @param pause Wait between transient retries. The default is [Thread.sleep].
+ * @return Bytes and `cache`, `directory`, or `site-icon`, or null when nothing was accepted.
+ * @throws InterruptedException when the default [pause] is interrupted.
  */
 internal fun resolveStationLogo(
     request: StationLogoRequest,
@@ -113,6 +197,18 @@ internal fun resolveStationLogo(
     return null
 }
 
+/**
+ * Whether [html] from [host] may supply icons for [name].
+ * [stationTokens] must be non-empty, and one token must occur in the host with
+ * non-letters and non-digits removed, the title text, `og:site_name`,
+ * `application-name`, or the first 4000 characters of [visibleText]. The check
+ * is case-insensitive. A direct image response does not call this.
+ *
+ * @param name Station name the tokens are taken from.
+ * @param host Final page host. An empty host contributes nothing.
+ * @param html Page body, decoded by the caller as UTF-8.
+ * @return True when at least one token is found in that combined text.
+ */
 internal fun siteIdentifiesStation(name: String, host: String, html: String): Boolean {
     val tokens = stationTokens(name)
     if (tokens.isEmpty()) {
@@ -126,6 +222,13 @@ internal fun siteIdentifiesStation(name: String, host: String, html: String): Bo
     return tokens.any { haystack.contains(it) }
 }
 
+/**
+ * Lowercase letter-and-digit pieces of [name] at least four characters long,
+ * excluding [LogoStopWords], in first-seen order.
+ *
+ * @param name Station name. Split on runs that are not ASCII letters or digits.
+ * @return Distinct tokens. Empty when every piece is short or a stop word.
+ */
 internal fun stationTokens(name: String): List<String> {
     return name.lowercase()
         .split(Regex("[^a-z0-9]+"))
@@ -133,6 +236,16 @@ internal fun stationTokens(name: String): List<String> {
         .distinct()
 }
 
+/**
+ * Absolute http(s) targets of `link` tags whose `rel` contains `icon`.
+ * `apple-touch-icon` ranks first, then an href containing `.png`, `.jpg`,
+ * `.jpeg`, or `.webp`, then any other icon. `data:` hrefs are dropped.
+ * Duplicate URLs are removed after that sort. This is a tag scan, not a DOM parser.
+ *
+ * @param html Page markup.
+ * @param base Base used by [absoluteHttp], normally the final page URL.
+ * @return Ranked icon URLs, possibly empty.
+ */
 internal fun iconLinks(html: String, base: URI): List<String> {
     val ranked = mutableListOf<Pair<Int, String>>()
     for (tag in tagsNamed(html, "link")) {
@@ -152,6 +265,17 @@ internal fun iconLinks(html: String, base: URI): List<String> {
     return ranked.sortedBy { it.first }.map { it.second }.distinct()
 }
 
+/**
+ * Bytes accepted as a logo or cover. Null when [LogoFetch.error] is not empty,
+ * the status is outside 200..299, or the body is empty. `image/svg+xml` and any
+ * type starting with `text/` are rejected before the byte checks. An ICO-style
+ * body returns the largest embedded PNG from [embeddedPng]. Markup that is not
+ * that PNG is rejected. Any remaining `image/` type, or bytes [looksLikeBitmap]
+ * accepts, is returned whole.
+ *
+ * @param fetch Response to inspect.
+ * @return Accepted bytes, or null.
+ */
 internal fun logoImageBytes(fetch: LogoFetch): ByteArray? {
     if (fetch.error.isNotEmpty() || fetch.status !in 200..299 || fetch.bytes.isEmpty()) {
         return null
@@ -173,6 +297,16 @@ internal fun logoImageBytes(fetch: LogoFetch): ByteArray? {
     return null
 }
 
+/**
+ * Largest PNG stored in an ICO-style container: bytes 0 and 1 are 0, the
+ * little-endian type at byte 2 is 1, and the count at byte 4 selects 16-byte
+ * entries. Each entry's size and offset are little-endian at bytes 8 and 12.
+ * A slice is a candidate when it fits and begins with 0x89, 0x50. Entries that
+ * do not fit are skipped. The rest of the PNG signature is not checked.
+ *
+ * @param bytes Container, often an `.ico` body.
+ * @return The largest matching slice, or null when the header or entries do not match.
+ */
 internal fun embeddedPng(bytes: ByteArray): ByteArray? {
     if (bytes.size < 6 || bytes[0].toInt() != 0 || bytes[1].toInt() != 0) {
         return null
@@ -202,6 +336,32 @@ internal fun embeddedPng(bytes: ByteArray): ByteArray? {
     return best
 }
 
+/**
+ * One GET, following at most [MAX_LOGO_REDIRECTS] of 301, 302, 303, 307, and 308
+ * inside this call. Redirects do not each spend an attempt in [fetchWithAttempts].
+ * `instanceFollowRedirects` is false. Connect and read timeouts are [LOGO_TIMEOUT_MS].
+ * A scheme other than http or https returns `rejected-scheme` without connecting
+ * and logs `result=rejected-scheme`. A Location that [absoluteHttp] rejects does
+ * the same. Passing the redirect bound returns error `redirect`, which is not transient.
+ *
+ * A status outside 200..299 is transient, carries [retryAfterMillis], and does
+ * not read the body. A body larger than [MAX_LOGO_BYTES] returns `too-large`
+ * and is not transient. An empty 2xx body returns `empty` and is not transient.
+ * A failed [openLogo] is reported as error `IOException` and is transient, even
+ * though [openLogo] has already swallowed the original exception. An
+ * [java.io.IOException] from the read is transient; any other [Exception] is not.
+ * The error token is that exception's simple class name. [cancelled] during the
+ * read or before a request returns error `cancelled` and is not transient.
+ * [slot] holds the open connection so the caller can disconnect it, and is
+ * cleared before [java.net.HttpURLConnection.disconnect].
+ *
+ * @param url Address to request. Trimmed. Only http and https proceed.
+ * @param cancelled Checked before each request and between body reads.
+ * @param slot Connection slot, or null when the caller does not need to disconnect.
+ * @param accept Value of the Accept header.
+ * @param userAgent Value of the User-Agent header.
+ * @return The terminal [LogoFetch] for this URL. Does not throw for the failures above.
+ */
 internal fun httpFetch(
     url: String,
     cancelled: () -> Boolean,
@@ -282,7 +442,22 @@ internal fun httpFetch(
     return LogoFetch(0, "", ByteArray(0), current, false, "redirect")
 }
 
+/**
+ * Two files per id under [root]: `[uuid].img` and `[uuid].sig`.
+ * [safeLogoId] must accept the id. A read needs both regular files, a trimmed
+ * signature match, and a non-empty image no larger than [MAX_LOGO_BYTES].
+ * Any read exception returns null and is not logged. A write creates [root],
+ * writes the image, then the signature. An unsafe id, an empty body, a body
+ * over [MAX_LOGO_BYTES], or any write exception returns without a log.
+ *
+ * @param root Directory. Created on write, not on construction.
+ */
 internal class FileLogoCache(private val root: Path) : LogoCache {
+    /**
+     * @param uuid File id. Rejected by [safeLogoId] as a miss.
+     * @param signature Compared with the trimmed contents of `[uuid].sig`.
+     * @return Image bytes, or null on a miss, a mismatch, an empty or oversized file, or an I/O exception.
+     */
     override fun read(uuid: String, signature: String): ByteArray? {
         if (!safeLogoId(uuid)) {
             return null
@@ -303,6 +478,13 @@ internal class FileLogoCache(private val root: Path) : LogoCache {
         }
     }
 
+    /**
+     * Writes `[uuid].img`, then `[uuid].sig`. Failures are ignored and not logged.
+     *
+     * @param uuid File id. An id [safeLogoId] rejects is not written.
+     * @param signature Text stored beside the image.
+     * @param bytes Image bytes. Empty or larger than [MAX_LOGO_BYTES] is not written.
+     */
     override fun write(uuid: String, signature: String, bytes: ByteArray) {
         if (!safeLogoId(uuid) || bytes.isEmpty() || bytes.size > MAX_LOGO_BYTES) {
             return
@@ -316,6 +498,15 @@ internal class FileLogoCache(private val root: Path) : LogoCache {
     }
 }
 
+/**
+ * [resolveStationLogo] using [httpFetch], [productionLogoCache], and [Thread.sleep].
+ *
+ * @param request Station to resolve.
+ * @param cancelled Passed through to [resolveStationLogo] and [httpFetch].
+ * @param slot Connection slot [httpFetch] publishes so the caller can disconnect it.
+ * @return The resolved logo, or null.
+ * @throws InterruptedException when the sleep between retries is interrupted.
+ */
 internal fun productionResolve(
     request: StationLogoRequest,
     cancelled: () -> Boolean,
@@ -329,11 +520,23 @@ internal fun productionResolve(
     )
 }
 
+/**
+ * Station-logo cache at `%LOCALAPPDATA%/ScreamingYellowFish/SYF-Media/logos`.
+ * A missing or blank `LOCALAPPDATA` uses `.` as the base.
+ *
+ * @return A [FileLogoCache] for that directory.
+ */
 internal fun productionLogoCache(): LogoCache {
     val base = System.getenv("LOCALAPPDATA")?.takeIf { it.isNotBlank() } ?: "."
     return FileLogoCache(Path.of(base, "ScreamingYellowFish", "SYF-Media", "logos"))
 }
 
+/**
+ * Cover cache at `%LOCALAPPDATA%/ScreamingYellowFish/SYF-Media/artwork`.
+ * The blank-`LOCALAPPDATA` fallback matches [productionLogoCache]. Station logos are not stored here.
+ *
+ * @return A [FileLogoCache] for that directory.
+ */
 internal fun productionArtworkCache(): LogoCache {
     val base = System.getenv("LOCALAPPDATA")?.takeIf { it.isNotBlank() } ?: "."
     return FileLogoCache(Path.of(base, "ScreamingYellowFish", "SYF-Media", "artwork"))
@@ -342,6 +545,23 @@ internal fun productionArtworkCache(): LogoCache {
 /**
  * Image bytes for a cover address the current track supplied. A page, an SVG,
  * or a failed download returns null. The result is cached apart from station logos.
+ *
+ * The cache id and the signature are both [artworkCacheKey] of the trimmed URL.
+ * A hit returns those bytes and does not fetch. A scheme other than http or https
+ * returns null and is not logged. Attempts go through [artworkFetch]. A body
+ * [logoImageBytes] rejects is logged as `result=unusable` with status and type
+ * and is not stored. After a usable read, [cancelled] returns null and does not
+ * write. A stored image is logged as `result=displayed` with the byte count.
+ * The URL is not part of either line.
+ *
+ * @param url Cover address.
+ * @param cache Artwork cache, not the station-logo cache.
+ * @param cancelled Stops the attempts and skips the write.
+ * @param slot Connection slot for the default [httpFetch]. Unused when [fetch] ignores it.
+ * @param fetch One HTTP call. The default is [httpFetch].
+ * @param pause Wait between transient retries. The default is [Thread.sleep].
+ * @return Accepted image bytes, or null.
+ * @throws InterruptedException when the default [pause] is interrupted.
  */
 internal fun resolveTrackArtwork(
     url: String,
@@ -375,12 +595,29 @@ internal fun resolveTrackArtwork(
     return image
 }
 
+/**
+ * SHA-256 hex of the trimmed URL, lowercase. [resolveTrackArtwork] uses this
+ * string as both the cache id and the signature.
+ *
+ * @param url Cover address. Trimmed before hashing. Not otherwise normalized.
+ * @return 64 hexadecimal characters.
+ */
 internal fun artworkCacheKey(url: String): String {
     val digest = MessageDigest.getInstance("SHA-256")
     digest.update(url.trim().toByteArray(Charsets.UTF_8))
     return digest.digest().joinToString("") { "%02x".format(it) }
 }
 
+/**
+ * [fetchWithAttempts] for a cover. The log operation is `artwork` and the source is `track`.
+ *
+ * @param url Cover address.
+ * @param fetch One HTTP call.
+ * @param cancelled Ends the budget without an attempt line.
+ * @param pause Wait between transient retries.
+ * @return The fetch that stops the budget, or null when cancelled.
+ * @throws InterruptedException when [pause] throws it. The default sleep does.
+ */
 private fun artworkFetch(
     url: String,
     fetch: (String, () -> Boolean) -> LogoFetch,
@@ -390,6 +627,14 @@ private fun artworkFetch(
     return fetchWithAttempts("artwork", "track", url, fetch, cancelled, pause)
 }
 
+/**
+ * SHA-256 hex of the trimmed favicon URL, a zero byte, then the trimmed homepage.
+ * The station uuid and name are not part of the hash. [FileLogoCache] stores this
+ * beside the image and treats a different value as a miss.
+ *
+ * @param request Favicon and homepage that identify the cached bytes.
+ * @return 64 hexadecimal characters.
+ */
 internal fun logoSignature(request: StationLogoRequest): String {
     val digest = MessageDigest.getInstance("SHA-256")
     digest.update(request.faviconUrl.trim().toByteArray(Charsets.UTF_8))
@@ -398,6 +643,19 @@ internal fun logoSignature(request: StationLogoRequest): String {
     return digest.digest().joinToString("") { "%02x".format(it) }
 }
 
+/**
+ * Fetches [url] and returns bytes [logoImageBytes] accepts.
+ * A finished body that is not an image is passed to [traceFetchFailure], and this returns null.
+ * Cancellation returns null and does not call [traceFetchFailure].
+ *
+ * @param url Address to fetch.
+ * @param source Attempt-log source, `directory` or `site-icon` from [resolveStationLogo].
+ * @param fetch One HTTP call.
+ * @param cancelled Ends the attempt budget.
+ * @param pause Wait between transient retries.
+ * @return Accepted image bytes, or null.
+ * @throws InterruptedException when [pause] throws it.
+ */
 private fun fetchLogoImage(
     url: String,
     source: String,
@@ -414,6 +672,17 @@ private fun fetchLogoImage(
     return null
 }
 
+/**
+ * [fetchWithAttempts] for a logo URL. The log operation is `logo`.
+ *
+ * @param url Address to fetch.
+ * @param fetch One HTTP call.
+ * @param cancelled Ends the budget without an attempt line.
+ * @param pause Wait between transient retries.
+ * @param source Value written as `source=` on each attempt line. The homepage document uses the default `logo`.
+ * @return The fetch that stops the budget, or null when cancelled.
+ * @throws InterruptedException when [pause] throws it.
+ */
 private fun fetchReady(
     url: String,
     fetch: (String, () -> Boolean) -> LogoFetch,
@@ -424,6 +693,30 @@ private fun fetchReady(
     return fetchWithAttempts("logo", source, url, fetch, cancelled, pause)
 }
 
+/**
+ * Up to [NetworkRetry.MaxAttempts] fetches of one URL. That is the first call
+ * plus another only while [LogoFetch.transient] is true and an attempt remains.
+ * The wait is [NetworkRetry.delayMs] for the attempt index that just failed,
+ * polled in 50 ms steps so [cancelled] can return during the wait.
+ * [LogoFetch.retryAfterMs] is not read here.
+ *
+ * An attempt that is not cancelled is logged as `playback` plus [operation],
+ * with the attempt numbers, [source], whether another try will follow, and a
+ * reason. The reason is [LogoFetch.error], or `status=` plus the status when
+ * the error is empty. The URL, the body, the content type, and the delay are
+ * not on that line. Cancellation before the log returns null and writes nothing.
+ * The last attempt is not retried, so a transient failure still returns that
+ * last [LogoFetch] rather than null.
+ *
+ * @param operation Log name after `playback`, `logo` or `artwork`.
+ * @param source Log field `source=`.
+ * @param url Address passed to [fetch] unchanged.
+ * @param fetch One HTTP call.
+ * @param cancelled Checked before each attempt and during the wait.
+ * @param pause Sleep used for each 50 ms step.
+ * @return The fetch that will not be retried, or null when cancelled.
+ * @throws InterruptedException when [pause] throws it.
+ */
 private fun fetchWithAttempts(
     operation: String,
     source: String,
@@ -465,6 +758,16 @@ private fun fetchWithAttempts(
     return last
 }
 
+/**
+ * Logs why a finished logo fetch was not used as an image.
+ * Error `rejected-scheme` returns without a line, because [httpFetch] already
+ * logged `result=rejected-scheme`. The other branches log one `playback logo`
+ * line: `too-large`, `empty`, an HTTP status, an I/O token, or `unsupported-type`.
+ * The URL is not included. Markup is reported as `type=markup`.
+ *
+ * @param result Fetch [logoImageBytes] rejected, or a homepage response that was not HTML.
+ * @param source Appended as `source=` on the line that is logged.
+ */
 private fun traceFetchFailure(result: LogoFetch, source: String) {
     val detail = when {
         result.error == "too-large" -> "result=too-large source=$source"
@@ -480,12 +783,30 @@ private fun traceFetchFailure(result: LogoFetch, source: String) {
     DesktopTrace.event("playback logo", detail)
 }
 
+/**
+ * Writes [bytes] when [StationLogoRequest.uuid] is not empty.
+ * An empty uuid is skipped and not logged. Limits and I/O failures belong to [cache].
+ *
+ * @param cache Destination. Production uses [FileLogoCache].
+ * @param request Supplies the uuid.
+ * @param signature [logoSignature] of [request].
+ * @param bytes Image bytes to store.
+ */
 private fun store(cache: LogoCache, request: StationLogoRequest, signature: String, bytes: ByteArray) {
     if (request.uuid.isNotEmpty()) {
         cache.write(request.uuid, signature, bytes)
     }
 }
 
+/**
+ * Whether [fetch] can be scanned for icon links.
+ * An error or a status outside 200..299 is false. `text/html` and
+ * `application/xhtml+xml` are true. Otherwise the body must [looksLikeMarkup]
+ * and must not [looksLikeBitmap].
+ *
+ * @param fetch Homepage or similar response.
+ * @return True when [resolveStationLogo] may read it as HTML.
+ */
 private fun pageIsHtml(fetch: LogoFetch): Boolean {
     if (fetch.error.isNotEmpty() || fetch.status !in 200..299) {
         return false
@@ -496,6 +817,23 @@ private fun pageIsHtml(fetch: LogoFetch): Boolean {
     return looksLikeMarkup(fetch.bytes) && !looksLikeBitmap(fetch.bytes)
 }
 
+/**
+ * Icon URLs from the first `link` whose `rel` tokens include `manifest`.
+ * The manifest is fetched with the logo attempt budget. A non-2xx body, an
+ * error, or a cancel returns an empty list and does not call [traceFetchFailure].
+ * `"src"` values are taken with a regular expression, not a JSON parser.
+ * An href containing `.png`, `.jpg`, or `.webp` ranks ahead of the others.
+ * Results are absolute http(s) URLs with duplicates removed. [resolveStationLogo]
+ * calls this only when [iconLinks] is empty.
+ *
+ * @param html Page that contained the manifest link.
+ * @param base Base for the manifest href, normally the final page URL.
+ * @param fetch One HTTP call, wrapped by [fetchReady].
+ * @param cancelled Ends the manifest fetch.
+ * @param pause Wait between transient retries of the manifest.
+ * @return Ranked icon URLs, or an empty list.
+ * @throws InterruptedException when [pause] throws it.
+ */
 private fun manifestIcons(
     html: String,
     base: URI,
@@ -523,6 +861,14 @@ private fun manifestIcons(
     return ranked
 }
 
+/**
+ * Numeric `Retry-After` seconds, as milliseconds, capped at 120 seconds.
+ * A missing header, a non-integer value, or a value at most zero yields 0.
+ * An HTTP-date value is not parsed. Logo retries do not apply this delay.
+ *
+ * @param connection Response that may carry the header.
+ * @return Milliseconds, or 0.
+ */
 private fun retryAfterMillis(connection: HttpURLConnection): Long {
     val raw = connection.getHeaderField("Retry-After")?.trim().orEmpty()
     val seconds = raw.toLongOrNull() ?: return 0L
@@ -532,6 +878,14 @@ private fun retryAfterMillis(connection: HttpURLConnection): Long {
     return seconds.coerceAtMost(120) * 1_000L
 }
 
+/**
+ * [href] resolved against [base], kept only for http and https.
+ * Blank text, a `data:` href, and a resolution that throws return null.
+ *
+ * @param base Page or manifest URI.
+ * @param href Raw href, already passed through [decodeHref] by the callers.
+ * @return Absolute http(s) URL, or null.
+ */
 private fun absoluteHttp(base: URI, href: String): String? {
     if (href.isBlank() || href.startsWith("data:", ignoreCase = true)) {
         return null
@@ -548,6 +902,16 @@ private fun absoluteHttp(base: URI, href: String): String? {
     return resolved
 }
 
+/**
+ * Host string check for a homepage that returned image bytes directly.
+ * Both hosts must be non-empty. They match when equal, or when one host
+ * ends with a dot plus the other. This is not a public-suffix comparison.
+ * An empty or unparsable host is false.
+ *
+ * @param original Homepage URL before the fetch.
+ * @param finalUrl [LogoFetch.finalUrl] after redirects.
+ * @return True when the two hosts meet that rule.
+ */
 private fun sameSite(original: String, finalUrl: String): Boolean {
     val left = runCatching { URI(original).host }.getOrNull()?.lowercase().orEmpty()
     val right = runCatching { URI(finalUrl).host }.getOrNull()?.lowercase().orEmpty()
@@ -557,6 +921,13 @@ private fun sameSite(original: String, finalUrl: String): Boolean {
     return left == right || right.endsWith(".$left") || left.endsWith(".$right")
 }
 
+/**
+ * Opens [url] as an [HttpURLConnection]. Any exception returns null and is not logged.
+ * [httpFetch] then reports that null as error `IOException`.
+ *
+ * @param url Absolute URL already checked for an http(s) scheme.
+ * @return The connection, or null.
+ */
 private fun openLogo(url: String): HttpURLConnection? {
     return try {
         URI(url).toURL().openConnection() as? HttpURLConnection
@@ -565,24 +936,61 @@ private fun openLogo(url: String): HttpURLConnection? {
     }
 }
 
+/**
+ * Opening tags named [name], case-insensitive, including the angle brackets.
+ * Closing tags and quoted `>` inside an attribute are not handled specially.
+ *
+ * @param html Markup to scan.
+ * @param name Tag name without brackets.
+ * @return Each matched opening tag, in order.
+ */
 private fun tagsNamed(html: String, name: String): List<String> {
     return Regex("<$name\\b[^>]*>", RegexOption.IGNORE_CASE).findAll(html).map { it.value }.toList()
 }
 
+/**
+ * Double-quoted or single-quoted value of [name] in [tag].
+ * The first non-empty capture is used. A missing attribute returns an empty string.
+ *
+ * @param tag One opening tag from [tagsNamed].
+ * @param name Attribute name, matched case-insensitively.
+ * @return The attribute value, or an empty string.
+ */
 private fun attr(tag: String, name: String): String {
     val match = Regex("""$name\s*=\s*(?:"([^"]*)"|'([^']*)')""", RegexOption.IGNORE_CASE).find(tag) ?: return ""
     return match.groupValues.drop(1).firstOrNull { it.isNotEmpty() }.orEmpty()
 }
 
+/**
+ * Trims [value] and replaces `&amp;` with `&`. No other entities are decoded.
+ *
+ * @param value Raw attribute or manifest string.
+ * @return The trimmed string with that one replacement.
+ */
 private fun decodeHref(value: String): String {
     return value.trim().replace("&amp;", "&")
 }
 
+/**
+ * Text of the first [name] element. Nested tags are replaced with a space.
+ * A missing element returns an empty string.
+ *
+ * @param html Markup to scan.
+ * @param name Element name.
+ * @return Trimmed text, or an empty string.
+ */
 private fun tagText(html: String, name: String): String {
     val match = Regex("<$name\\b[^>]*>(.*?)</$name>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)).find(html)
     return match?.groupValues?.get(1)?.replace(Regex("<[^>]+>"), " ")?.trim().orEmpty()
 }
 
+/**
+ * `content` of the first `meta` whose `property` or `name` equals [key], ignoring case.
+ *
+ * @param html Markup to scan.
+ * @param key Meta property or name, such as `og:site_name`.
+ * @return The content, or an empty string when no tag matches.
+ */
 private fun metaContent(html: String, key: String): String {
     return tagsNamed(html, "meta").firstNotNullOfOrNull { tag ->
         val property = attr(tag, "property").ifBlank { attr(tag, "name") }
@@ -590,17 +998,38 @@ private fun metaContent(html: String, key: String): String {
     }.orEmpty()
 }
 
+/**
+ * Markup with `script` and `style` elements removed, then remaining tags removed,
+ * then whitespace collapsed. The caller takes the first 4000 characters.
+ *
+ * @param html Page body.
+ * @return The flattened text, possibly empty.
+ */
 private fun visibleText(html: String): String {
     val withoutCode = Regex("<(script|style)\\b[^>]*>.*?</\\1>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
         .replace(html, " ")
     return withoutCode.replace(Regex("<[^>]+>"), " ").replace(Regex("\\s+"), " ").trim()
 }
 
+/**
+ * True when the first byte that is not space, newline, carriage return, or tab is `<`.
+ *
+ * @param bytes Body to inspect. An empty body is false.
+ * @return True when the body starts like markup.
+ */
 private fun looksLikeMarkup(bytes: ByteArray): Boolean {
     val start = bytes.indexOfFirst { it != ' '.code.toByte() && it != '\n'.code.toByte() && it != '\r'.code.toByte() && it != '\t'.code.toByte() }
     return start >= 0 && bytes[start] == '<'.code.toByte()
 }
 
+/**
+ * Magic-byte check for PNG (0x89, 0x50), JPEG (0xFF, 0xD8), GIF (`GIF`),
+ * WEBP (`RIFF` at 0 and `WE` at 8), or ICO (0, 0, 1, 0). Only those leading
+ * bytes are inspected.
+ *
+ * @param bytes Body to inspect.
+ * @return True when one of those prefixes matches.
+ */
 private fun looksLikeBitmap(bytes: ByteArray): Boolean {
     if (bytes.size >= 8 && bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte()) {
         return true
@@ -619,14 +1048,38 @@ private fun looksLikeBitmap(bytes: ByteArray): Boolean {
     return bytes.size >= 4 && bytes[0] == 0.toByte() && bytes[1] == 0.toByte() && bytes[2] == 1.toByte() && bytes[3] == 0.toByte()
 }
 
+/**
+ * Cache-file id: non-empty, and every character a letter, a digit, or `-`.
+ * [FileLogoCache] uses this so the id cannot add a path segment.
+ *
+ * @param uuid Proposed file id.
+ * @return True when the id can be used as a file name.
+ */
 private fun safeLogoId(uuid: String): Boolean {
     return uuid.isNotEmpty() && uuid.all { it.isLetterOrDigit() || it == '-' }
 }
 
+/**
+ * Little-endian unsigned 16-bit value at [offset].
+ *
+ * @param bytes Array that must contain [offset] and the next byte.
+ * @param offset First byte.
+ * @return The value in 0..65535.
+ * @throws IndexOutOfBoundsException when [offset] is out of range.
+ */
 private fun u16(bytes: ByteArray, offset: Int): Int {
     return (bytes[offset].toInt() and 0xFF) or ((bytes[offset + 1].toInt() and 0xFF) shl 8)
 }
 
+/**
+ * Little-endian 32-bit value at [offset], returned as a signed [Int].
+ * [embeddedPng] rejects a negative size or offset before slicing.
+ *
+ * @param bytes Array that must contain four bytes at [offset].
+ * @param offset First byte.
+ * @return The bit pattern as an [Int].
+ * @throws IndexOutOfBoundsException when [offset] is out of range.
+ */
 private fun u32(bytes: ByteArray, offset: Int): Int {
     return (bytes[offset].toInt() and 0xFF) or
         ((bytes[offset + 1].toInt() and 0xFF) shl 8) or
@@ -634,9 +1087,21 @@ private fun u32(bytes: ByteArray, offset: Int): Int {
         ((bytes[offset + 3].toInt() and 0xFF) shl 24)
 }
 
+/** Tokens [stationTokens] drops. Comparison is on the already-lowercased piece. */
 private val LogoStopWords = setOf("radio", "music", "station", "official", "live", "with", "from", "and", "the")
 
+/** Connect timeout and read timeout, in milliseconds, set on every [httpFetch] connection. */
 private const val LOGO_TIMEOUT_MS = 4_000
+/**
+ * Redirect hops [httpFetch] will follow inside one fetch. The loop condition is
+ * `redirects <=` this value, so one further redirect response ends the fetch
+ * with error `redirect` and does not spend another [fetchWithAttempts] try.
+ */
 private const val MAX_LOGO_REDIRECTS = 5
+/** User-Agent [httpFetch] sends unless the caller passes another. */
 private const val LOGO_USER_AGENT = "SYF-Media-Desktop/1.0"
+/**
+ * Largest body [httpFetch] will keep, and the largest image [FileLogoCache] will read or write.
+ * A larger download returns error `too-large` and is not retried.
+ */
 internal const val MAX_LOGO_BYTES = 1_048_576

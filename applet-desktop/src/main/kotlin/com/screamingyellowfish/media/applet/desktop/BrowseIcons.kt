@@ -1,3 +1,7 @@
+/**
+ * Stroked icons for the browse tiles.
+ * Each figure is SVG-style path data in a 24-unit square, drawn inside the caller's box.
+ */
 package com.screamingyellowfish.media.applet.desktop
 
 import androidx.compose.foundation.Canvas
@@ -19,6 +23,10 @@ import androidx.compose.ui.unit.dp
  * WPF Source converter. Drawn at 24 design units inside a 28-dip box.
  */
 internal object BrowseIcons {
+    /**
+     * Path data keyed by the icon name the menus pass to [Mark].
+     * A name that is not here is not drawn.
+     */
     private val Figures = mapOf(
         "history-music" to "M12,3.4 A8.6,8.6 0 1 1 7.6,4.8 M7.6,4.8 L4.8,3.4 M7.6,4.8 L7.2,7.6 M11.2,16.8 m-1.8,0 a1.8,1.2 0 1 0 3.6,0 a1.8,1.2 0 1 0 -3.6,0 M13,16.8 L13,9.6 M13,9.6 Q16.4,10.4 16.6,13",
         "antenna" to "M12,4.4 L12,16.4 M9.1,7.1 L14.9,7.1 M10.2,10.4 L13.8,10.4 M7.4,20.2 L12,16.4 L16.6,20.2 M6.1,7.4 Q4,12 6.1,16.6 M7.7,8.8 Q6.3,12 7.7,15.2 M17.9,7.4 Q20,12 17.9,16.6 M16.3,8.8 Q17.7,12 16.3,15.2",
@@ -32,6 +40,15 @@ internal object BrowseIcons {
         "gear" to "M12,12 m-2.15,0 a2.15,2.15 0 1 0 4.3,0 a2.15,2.15 0 1 0 -4.3,0 M12,12 m-5.35,0 a5.35,5.35 0 1 0 10.7,0 a5.35,5.35 0 1 0 -10.7,0 M12,1.7 L12,6.5 M12,17.5 L12,22.3 M1.7,12 L6.5,12 M17.5,12 L22.3,12 M4.7,4.7 L8.3,8.3 M15.7,8.3 L19.3,4.7 M19.3,19.3 L15.7,15.7 M8.3,15.7 L4.7,19.3",
     )
 
+    /**
+     * Draws [icon] when [Figures] has that name.
+     * The path is scaled from 24 design units to [size]. An unknown name returns without drawing.
+     *
+     * @param icon key in [Figures].
+     * @param color stroke color.
+     * @param modifier receiver for the sized canvas. Defaults to [Modifier].
+     * @param size canvas edge. Defaults to 28 dp, the box the path data was fitted to.
+     */
     @Composable
     fun Mark(icon: String, color: Color, modifier: Modifier = Modifier, size: Dp = 28.dp) {
         val data = Figures[icon] ?: return

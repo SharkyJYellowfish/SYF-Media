@@ -1,3 +1,8 @@
+/**
+ * Names the build SYF Media and includes the Android app, the shared engine,
+ * the unused stdin protocol process, and the Compose desktop applet.
+ * Foojay supplies JVM toolchains. Module scripts do not add repositories.
+ */
 pluginManagement {
     repositories {
         google {

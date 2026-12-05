@@ -1,4 +1,8 @@
-// Top-level build file where you can add configuration options common to all sub-projects/modules.
+/**
+ * Root build. Plugins are declared here and applied in the modules so the Android
+ * app, engine JVM libraries, and Compose desktop applet can select what they need.
+ * Versions live in gradle/libs.versions.toml.
+ */
 plugins {
     alias(libs.plugins.android.application) apply false
     alias(libs.plugins.kotlin.compose) apply false

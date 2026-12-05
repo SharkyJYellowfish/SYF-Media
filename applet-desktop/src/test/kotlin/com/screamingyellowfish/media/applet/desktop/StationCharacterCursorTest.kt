@@ -1,3 +1,7 @@
+/**
+ * Character-jump behavior, including offscreen list frames for centering and arrow clicks.
+ * Pixel crops compare the character cell. They do not read the glyph.
+ */
 package com.screamingyellowfish.media.applet.desktop
 
 import androidx.compose.ui.ImageComposeScene
@@ -32,7 +36,13 @@ import org.junit.Test
 import java.io.ByteArrayInputStream
 import javax.imageio.ImageIO
 
+/** Jump order, hold and release, edge clamping, and the list frames that use those rules. */
 class StationCharacterCursorTest {
+    /**
+     * Symbols, digits, ASCII letters, and other letters all stay in the sequence.
+     * An ordinary leading space is `SPC`. An empty name and a tab-only name have no key.
+     * Fullwidth `１` sorts after the ASCII digits. `É` and `中` sort after `Z`.
+     */
     @Test
     fun sequenceGroupsSymbolsDigitsAndLettersWithoutDroppingOtherScripts() {
         val names = listOf(
@@ -53,14 +63,20 @@ class StationCharacterCursorTest {
         )
         val sequence = stationJumpSequence(names).map { it.glyph }
         assertEquals(listOf("SPC", "#", "+", "1", "9", "\uFF11", "A", "Z", "É", "中"), sequence)
+        // "alpha" is the first A. "école" is the first É. A name of spaces is SPC. Tab and empty are not stops.
         assertEquals(1, firstStationIndex(names, stationJumpKey("alpha")!!))
         assertEquals(7, firstStationIndex(names, stationJumpKey("école")!!))
         assertEquals("SPC", stationJumpKey("   ")!!.glyph)
         assertEquals(null, stationJumpKey(""))
         assertEquals(null, stationJumpKey("\t"))
+        // The space-only name is in the fixture, so SPC comes from that entry.
         assertTrue(names.contains("   "))
     }
 
+    /**
+     * A leading space is its own stop. The same name without that space keeps its letter.
+     * Before any gesture the cursor shows the first digit. After it follows `!`, one step backward lands on the space.
+     */
     @Test
     fun leadingSpaceIsSpcAndAnUnspacedNameKeepsItsLetter() {
         assertEquals("SPC", stationJumpKey(" Bruce-Radio")!!.glyph)
@@ -88,9 +104,14 @@ class StationCharacterCursorTest {
             )
         }
         assertEquals(listOf(1), jumps)
+        // The step from "!" lands on the leading-space name, which is the row at index 1.
         assertEquals("SPC", cursor.glyph)
     }
 
+    /**
+     * One step and a true release jump to the first row of that key.
+     * With no digit, the initial key is `#`. Stepping backward stays there. Following `Beta` and stepping backward lands on the first `A`.
+     */
     @Test
     fun clickStepsOnceAndReleaseJumpsToTheFirstMatch() = runBlocking {
         val cursor = StationCharacterCursor()
@@ -122,6 +143,10 @@ class StationCharacterCursorTest {
         assertEquals("A", cursor.glyph)
     }
 
+    /**
+     * The press steps once, [repeats] steps twice more, and one release jumps to `Alpha`.
+     * The release waits until both repeat steps have been counted.
+     */
     @Test
     fun holdRepeatsThenReleaseJumpsOnce() = runBlocking {
         val cursor = StationCharacterCursor()
@@ -150,6 +175,10 @@ class StationCharacterCursorTest {
         assertEquals(listOf(3), jumps)
     }
 
+    /**
+     * The first wait inside [repeatCharacterHold] is [STATION_CHARACTER_REPEAT_MS].
+     * The test await cancels on that first wait, so only one interval is recorded.
+     */
     @Test
     fun repeatIntervalIsTwoHundredMilliseconds() = runBlocking {
         val waits = mutableListOf<Long>()
@@ -163,6 +192,9 @@ class StationCharacterCursorTest {
         assertEquals(listOf(STATION_CHARACTER_REPEAT_MS), waits)
     }
 
+    /**
+     * Cancelling the hold before release records no jump and clears the held flag.
+     */
     @Test
     fun cancelledHoldDoesNotJump() = runBlocking {
         val cursor = StationCharacterCursor()
@@ -186,6 +218,9 @@ class StationCharacterCursorTest {
         assertFalse(cursor.held)
     }
 
+    /**
+     * Steps at either end stay on that key. A later batch keeps a held key, and removing that key moves to the nearest remaining stop.
+     */
     @Test
     fun arrowsClampAndALaterBatchKeepsTheHeldCharacter() = runBlocking {
         val cursor = StationCharacterCursor()
@@ -204,11 +239,16 @@ class StationCharacterCursorTest {
         cursor.replaceStations(listOf("# Hits", "Alpha", "Beta", "Cocoa"))
         assertEquals("B", cursor.glyph)
         cursor.replaceStations(listOf("# Hits", "Alpha", "Cocoa"))
+        // Beta is gone while the hold is on B, so the nearest earlier stop is A. Its first row is Alpha.
         assertEquals("A", cursor.glyph)
         assertEquals(1, cursor.release())
         cursor.settle()
     }
 
+    /**
+     * Centering row 6 in a 184 px viewport of 46 px rows is index 4, offset 23.
+     * Centering the last row is clamped to the last offset that still fills the viewport.
+     */
     @Test
     fun centeredReturnClampsAgainstTheRealRows() {
         val row = 46
@@ -219,11 +259,15 @@ class StationCharacterCursorTest {
         val end = centeredStationScroll(11, row, viewport, natural)
         val maxScroll = natural - viewport
         assertEquals(StationListScroll(maxScroll / row, maxScroll % row), end)
+        // The unclamped center of the last row is past the content, so the clamp is what the result uses.
         val unclamped = 11 * row - (viewport - row) / 2
         assertTrue(unclamped > maxScroll)
         assertEquals(maxScroll, end.index * row + end.offset)
     }
 
+    /**
+     * Before a gesture, the anchor is the first digit row. [StationCharacterCursor.engage] clears it.
+     */
     @Test
     fun initialAnchorIsTheFirstDigitUntilTheUserInteracts() {
         val cursor = StationCharacterCursor()
@@ -234,6 +278,10 @@ class StationCharacterCursorTest {
         assertEquals(null, cursor.initialAnchor())
     }
 
+    /**
+     * With no digit, the initial key is the first stop. [followVisible] does not change it until the user has engaged.
+     * A later batch that adds digits replaces that initial key with the first digit.
+     */
     @Test
     fun initialCharacterUsesTheFirstDigitAndIgnoresTheVisibleRow() {
         val cursor = StationCharacterCursor()
@@ -250,6 +298,11 @@ class StationCharacterCursorTest {
         assertEquals(listOf("#", "1", "9", "\uFF11", "A", "B"), stationJumpSequence(cursor.names).map { it.glyph })
     }
 
+    /**
+     * The outer arrows target the top and the bottom edge. An edge that is already showing returns null.
+     * A press that does not move, closed with [StationCharacterCursor.endListPointer], does not leave the cursor engaged.
+     * Eight rows of 46 px in a 184 px viewport put the bottom edge at index 4.
+     */
     @Test
     fun outerArrowsJumpToTheEndsAndClamp() {
         val cursor = StationCharacterCursor()
@@ -276,6 +329,10 @@ class StationCharacterCursorTest {
         assertEquals(null, cursor.beginEdge(toEnd = false, visibleIndex = 0, visibleOffset = 0, rowHeightPx = 46, viewportPx = 184))
     }
 
+    /**
+     * After a jump that lands on an earlier row, the stepped character stays until a user scroll.
+     * Landing on `école` while the stepped key is `Z` pins `Z`. The next backward step then starts from `Z`, not from `école`.
+     */
     @Test
     fun clampedJumpKeepsTheSteppedCharacter() {
         val cursor = StationCharacterCursor()
@@ -310,6 +367,10 @@ class StationCharacterCursorTest {
         assertEquals("É", cursor.glyph)
     }
 
+    /**
+     * A list shorter than the viewport stays at the top. Longer lists put the last row on the bottom edge.
+     * For 67 rows the first visible index is 63, and the last row's bottom meets the 184 px viewport.
+     */
     @Test
     fun bottomEdgeFillsTheViewportAndAShortListStaysAtTheTop() {
         assertEquals(StationListScroll(0, 0), bottomEdgeScroll(3, 46, 184))
@@ -317,6 +378,7 @@ class StationCharacterCursorTest {
         val angola = bottomEdgeScroll(67, 46, 184)
         assertEquals(StationListScroll(63, 0), angola)
         val lastTop = 66 * 46 - (angola.index * 46 + angola.offset)
+        // The last row's top plus one row height fills the 184 px viewport.
         assertEquals(184, lastTop + 46)
         assertEquals(StationListScroll(2, 0), clampedStationScroll(2, 12, 46, 184))
         assertEquals(StationListScroll(8, 0), clampedStationScroll(11, 12, 46, 184))
@@ -326,6 +388,9 @@ class StationCharacterCursorTest {
         assertEquals("SPC", stationJumpKey(cursor.names[0])!!.glyph)
     }
 
+    /**
+     * An empty list does not move and does not become engaged.
+     */
     @Test
     fun emptyListEdgesDoNothing() {
         val cursor = StationCharacterCursor()
@@ -335,6 +400,9 @@ class StationCharacterCursorTest {
         assertFalse(cursor.engaged)
     }
 
+    /**
+     * A release on an empty list does not call the jump and leaves the glyph empty.
+     */
     @Test
     fun emptyListDoesNothing() = runBlocking {
         val cursor = StationCharacterCursor()
@@ -352,6 +420,10 @@ class StationCharacterCursorTest {
         assertEquals("", cursor.glyph)
     }
 
+    /**
+     * Opening the list for a playing station centers that row and does not start another play.
+     * A later row keeps that center. Scrolling to the top afterwards changes the character-cell pixels.
+     */
     @Test
     fun listReturnCentersThePlayingStationAndKeepsItThroughALaterDigit() {
         System.setProperty("skiko.renderApi", "SOFTWARE")
@@ -383,6 +455,7 @@ class StationCharacterCursorTest {
         settle(scene) { list.firstVisibleItemIndex == 4 && list.firstVisibleItemScrollOffset == 23 }
         assertEquals(4, list.firstVisibleItemIndex)
         assertEquals(23, list.firstVisibleItemScrollOffset)
+        // The play count from the original selection is unchanged by opening the list.
         assertEquals(stationId, playing.stationId)
         assertEquals(plays, counting.plays)
         val centered = scene.render(System.nanoTime())
@@ -394,6 +467,7 @@ class StationCharacterCursorTest {
         settle(scene) { presenter.stationSnapshot.stations.size == 13 }
         assertEquals(4, list.firstVisibleItemIndex)
         assertEquals(23, list.firstVisibleItemScrollOffset)
+        // The added row did not start playback. plays was already greater than zero from the selection.
         assertEquals(plays, counting.plays)
         assertTrue(plays > 0)
         runBlocking { list.scrollToItem(0) }
@@ -402,12 +476,20 @@ class StationCharacterCursorTest {
         val digit = scene.render(System.nanoTime())
         val digitInk = characterInk(digit)
         digit.close()
+        // The crop is the character cell, so a different glyph fails this comparison.
         assertFalse(centeredInk.contentEquals(digitInk))
 
         scene.close()
         playing.release()
     }
 
+    /**
+     * Arrow clicks scroll the list and do not start playback or leave the station list.
+     * The strip is at (32, 78) and is 64 dp wide. At density 1 the click x is the strip center.
+     * Y 95 is the top edge, 129 the previous character, 197 the next character, and 231 the bottom edge.
+     * The bottom edge of these nine 46 px rows in a 184 px viewport is first-visible index 5.
+     * The character-cell crop changes between the digit row and the letter row.
+     */
     @Test
     fun releaseScrollsTheFirstMatchToTheTopWithoutStartingPlayback() {
         System.setProperty("skiko.renderApi", "SOFTWARE")
@@ -444,6 +526,15 @@ class StationCharacterCursorTest {
             StationLoader(
                 catalog = engine.stationCatalog,
                 directory = object : StationDirectory {
+                    /**
+                     * Unused. The jump list is already in the catalog.
+                     *
+                     * @param countryCode unused.
+                     * @param offset unused.
+                     * @param limit unused.
+                     * @param cancelled unused.
+                     * @throws IllegalStateException always.
+                     */
                     override fun fetchPage(
                         countryCode: String,
                         offset: Int,
@@ -457,7 +548,15 @@ class StationCharacterCursorTest {
                 onUi = { it.run() },
             ),
             playback,
+            /** Timing that never runs the idle-return task, so a jump is not undone by the return timer. */
             object : RetryTiming {
+                /**
+                 * Does not wait and does not run [task]. The idle return cannot fire in this test.
+                 *
+                 * @param delayMs ignored.
+                 * @param task ignored.
+                 * @return a ticket whose cancel does nothing.
+                 */
                 override fun schedule(delayMs: Long, task: () -> Unit): RetryTicket = RetryTicket { }
             },
         )
@@ -472,6 +571,7 @@ class StationCharacterCursorTest {
             scene.render(System.nanoTime())
             frames += 1
         }
+        // The list opens on the first digit, 101 FM, with no playback.
         assertEquals(1, list.firstVisibleItemIndex)
         assertEquals(0, list.firstVisibleItemScrollOffset)
         assertEquals("", playback.stationId)
@@ -486,6 +586,7 @@ class StationCharacterCursorTest {
         assertEquals(4, list.firstVisibleItemIndex)
         val letterInk = characterInk(letter)
         letter.close()
+        // The crop is the character cell. The digit glyph and the letter glyph are not the same pixels.
         assertFalse(digitInk.contentEquals(letterInk))
 
         runBlocking { list.scrollToItem(0) }
@@ -520,6 +621,7 @@ class StationCharacterCursorTest {
         click(scene, 64f, 95f)
         assertEquals(0, list.firstVisibleItemIndex)
         assertTrue(presenter.screen is AppScreen.StationList)
+        // The arrows never selected a station, and the loaded names are unchanged.
         assertEquals("", playback.stationId)
         assertEquals(names, presenter.stationSnapshot.stations.map { it.name })
 
@@ -527,6 +629,11 @@ class StationCharacterCursorTest {
         playback.release()
     }
 
+    /**
+     * A bottom-edge click on a partial Angola-named list stays on the bottom after the remaining rows arrive.
+     * The same click on a list that is already complete lands on that same bottom edge.
+     * The catalog key is `US`. The names are the 67-row fixture, whose tail includes Zango FM.
+     */
     @Test
     fun bottomJumpKeepsZangoOnTheBottomAfterAngolaFinishesLoading() {
         System.setProperty("skiko.renderApi", "SOFTWARE")
@@ -555,6 +662,7 @@ class StationCharacterCursorTest {
         repeat(3) { scene.render(System.nanoTime()) }
         click(scene, 64f, 231f)
         settle(scene) { list.firstVisibleItemIndex == 60 && list.firstVisibleItemScrollOffset == 0 }
+        // 64 rows of 46 px in a 184 px viewport: the first visible row is 60, so the last loaded name is on the bottom.
         assertEquals(60, list.firstVisibleItemIndex)
         assertEquals("Rádio Vibrar Angola", partial[list.layoutInfo.visibleItemsInfo.last().index])
 
@@ -596,6 +704,12 @@ class StationCharacterCursorTest {
         again.release()
     }
 
+    /**
+     * The last visible row is the last name, and its bottom equals the viewport end.
+     *
+     * @param list list after a bottom-edge scroll.
+     * @param names fixture names in list order.
+     */
     private fun assertFinalStationAtBottom(list: androidx.compose.foundation.lazy.LazyListState, names: List<String>) {
         val info = list.layoutInfo
         assertEquals(names.size, info.totalItemsCount)
@@ -605,6 +719,13 @@ class StationCharacterCursorTest {
         assertEquals(info.viewportEndOffset, last.offset + last.size)
     }
 
+    /**
+     * Renders until [ready] is true, and at most eight frames.
+     * It does not fail on its own when [ready] stays false. The caller's assertion does.
+     *
+     * @param scene scene to render.
+     * @param ready condition checked before each extra frame.
+     */
     private fun settle(scene: ImageComposeScene, ready: () -> Boolean) {
         var frames = 0
         while (!ready() && frames < 8) {
@@ -613,12 +734,29 @@ class StationCharacterCursorTest {
         }
     }
 
+    /**
+     * Presenter whose directory throws if asked to fetch and whose idle timer does not run.
+     * The tests load the catalog themselves.
+     *
+     * @param engine engine whose catalog is already filled.
+     * @param playback playback under test.
+     * @return the presenter.
+     */
     private fun listPresenter(engine: Engine, playback: StationPlayback): WebRadioPresenter {
         return WebRadioPresenter(
             engine,
             StationLoader(
                 catalog = engine.stationCatalog,
                 directory = object : StationDirectory {
+                    /**
+                     * Unused. The return list is already in the catalog.
+                     *
+                     * @param countryCode unused.
+                     * @param offset unused.
+                     * @param limit unused.
+                     * @param cancelled unused.
+                     * @throws IllegalStateException always.
+                     */
                     override fun fetchPage(
                         countryCode: String,
                         offset: Int,
@@ -632,12 +770,27 @@ class StationCharacterCursorTest {
                 onUi = { it.run() },
             ),
             playback,
+            /** Timing that never runs the idle-return task. */
             object : RetryTiming {
+                /**
+                 * Does not wait and does not run [task].
+                 *
+                 * @param delayMs ignored.
+                 * @param task ignored.
+                 * @return a ticket whose cancel does nothing.
+                 */
                 override fun schedule(delayMs: Long, task: () -> Unit): RetryTicket = RetryTicket { }
             },
         )
     }
 
+    /**
+     * Pixels from the character cell, x 48 until 80 and y 156 until 184, after a PNG round-trip.
+     *
+     * @param image rendered list frame.
+     * @return the 32×28 crop, row by row.
+     * @throws IllegalStateException when Skia returns no PNG bytes.
+     */
     private fun characterInk(image: Image): IntArray {
         val data = image.encodeToData(EncodedImageFormat.PNG) ?: error("Skia did not encode the list")
         val rendered = ImageIO.read(ByteArrayInputStream(data.bytes))
@@ -652,6 +805,13 @@ class StationCharacterCursorTest {
         return pixels
     }
 
+    /**
+     * Primary-button press, one frame, release, then two frames.
+     *
+     * @param scene scene that receives the pointer.
+     * @param x pointer x.
+     * @param y pointer y.
+     */
     private fun click(scene: ImageComposeScene, x: Float, y: Float) {
         val point = Offset(x, y)
         scene.sendPointerEvent(PointerEventType.Press, point, button = PointerButton.Primary)
@@ -662,6 +822,13 @@ class StationCharacterCursorTest {
     }
 }
 
+/**
+ * One catalog row with a fixed stream address. The uuid is also the address suffix.
+ *
+ * @param uuid station id.
+ * @param name station name.
+ * @return the row. Country code is `US`.
+ */
 private fun listedStation(uuid: String, name: String): Station {
     return Station(
         uuid = uuid,
@@ -676,32 +843,105 @@ private fun listedStation(uuid: String, name: String): Station {
     )
 }
 
+/** Session that counts [play] calls and reports that generation as playing. */
 private class CountingSession : AudioSession {
+    /** Number of [play] calls. */
     var plays = 0
+
+    /** Listener stored by [setListener]. [play] calls [AudioSessionListener.onPlaying]. */
     private var listener: AudioSessionListener? = null
 
+    /**
+     * No startup error.
+     *
+     * @return null.
+     */
     override fun ensureStarted(): String? = null
 
+    /**
+     * Counts one play and reports [generation] as playing.
+     *
+     * @param streamUrl unused.
+     * @param generation passed to [AudioSessionListener.onPlaying].
+     * @param stationName unused.
+     */
     override fun play(streamUrl: String, generation: Long, stationName: String) {
         plays += 1
         listener?.onPlaying(generation)
     }
 
+    /** Does not stop playback. */
     override fun stop() = Unit
+
+    /**
+     * Does not change volume.
+     *
+     * @param level unused.
+     */
     override fun setVolume(level: Int) = Unit
+
+    /**
+     * Does not change mute.
+     *
+     * @param muted unused.
+     */
     override fun setMuted(muted: Boolean) = Unit
+
+    /** Does not release a device. */
     override fun release() = Unit
+
+    /**
+     * Stores [listener] for [play].
+     *
+     * @param listener callback that receives playing and failure reports.
+     */
     override fun setListener(listener: AudioSessionListener) {
         this.listener = listener
     }
 }
 
+/** Session that accepts every call and never reports playback. */
 private class IdleSession : AudioSession {
+    /**
+     * No startup error.
+     *
+     * @return null.
+     */
     override fun ensureStarted(): String? = null
+
+    /**
+     * Does not play and does not notify a listener.
+     *
+     * @param streamUrl unused.
+     * @param generation unused.
+     * @param stationName unused.
+     */
     override fun play(streamUrl: String, generation: Long, stationName: String) = Unit
+
+    /** Does not stop playback. */
     override fun stop() = Unit
+
+    /**
+     * Does not change volume.
+     *
+     * @param level unused.
+     */
     override fun setVolume(level: Int) = Unit
+
+    /**
+     * Does not change mute.
+     *
+     * @param muted unused.
+     */
     override fun setMuted(muted: Boolean) = Unit
+
+    /** Does not release a device. */
     override fun release() = Unit
+
+    /**
+     * Ignores [listener].
+     *
+     * @param listener unused.
+     */
     override fun setListener(listener: AudioSessionListener) = Unit
 }

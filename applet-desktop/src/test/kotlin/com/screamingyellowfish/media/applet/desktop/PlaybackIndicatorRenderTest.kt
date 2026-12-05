@@ -1,3 +1,7 @@
+/**
+ * Offscreen frames of the station-list indicator and the now-playing status row.
+ * No window is opened. Times are nanoseconds passed to the scene.
+ */
 package com.screamingyellowfish.media.applet.desktop
 
 import androidx.compose.foundation.background
@@ -18,8 +22,12 @@ import java.nio.file.Files
 import java.nio.file.Path
 import javax.imageio.ImageIO
 
-/** Offscreen frames of the station-list indicator. No window is opened. */
+/** Offscreen frames of the station-list indicator and the now-playing status row. No window is opened. */
 class PlaybackIndicatorRenderTest {
+    /**
+     * A stopped indicator is a right-pointing triangle in the same slot as five playing bars.
+     * A later playing frame changes the bar heights, and those five heights are not all equal.
+     */
     @Test
     fun triangleStaysPutAndBarsChangeHeight() {
         System.setProperty("skiko.renderApi", "SOFTWARE")
@@ -40,6 +48,10 @@ class PlaybackIndicatorRenderTest {
         assertTrue("the five bars are not the same height", columnHeights(later).distinct().size > 1)
     }
 
+    /**
+     * Playing and opening status indicators start at x = 32, the same column as the station name.
+     * The status text's left edge matches between those two states. Playing ink is five bars on one baseline.
+     */
     @Test
     fun nowPlayingStatusRowShowsTheIndicatorOnTheTextColumn() {
         System.setProperty("skiko.renderApi", "SOFTWARE")
@@ -59,6 +71,7 @@ class PlaybackIndicatorRenderTest {
         assertEquals("status text stays put", playingStatus.textLeft, openingStatus.textLeft)
         val bars = crop(playingFrame, playingStatus)
         assertEquals("playing status is five bars", listOf(5), listOf(columnHeights(bars).size))
+        // The list wrapper makes a size mismatch print the measured heights.
         assertTrue("bars share one baseline", sameBaseline(bars))
         assertTrue("opening status is a triangle", isLeftAlignedTriangle(crop(opening, openingStatus)))
         assertTrue(
@@ -67,6 +80,11 @@ class PlaybackIndicatorRenderTest {
         )
     }
 
+    /**
+     * Opening flashes the triangle: visible at 0 and 400 ms, hidden at 600 ms, visible again at 1 second.
+     * The hidden frame keeps the status text in place. Idle, a non-timeout failure, and a timeout stay solid triangles.
+     * The station-list triangle does not flash.
+     */
     @Test
     fun connectingTriangleFlashesWithoutMovingTheStatusText() {
         System.setProperty("skiko.renderApi", "SOFTWARE")
@@ -102,6 +120,10 @@ class PlaybackIndicatorRenderTest {
         assertTrue("the station list triangle does not flash", isTriangle(listStopped))
     }
 
+    /**
+     * Previous, mute, and next ink are about half of a 48 px cell. The volume track above them is cyan.
+     * The transport row itself still has light ink.
+     */
     @Test
     fun transportIconsFillHalfTheCellAndTheVolumeTrackSitsAboveThem() {
         System.setProperty("skiko.renderApi", "SOFTWARE")
@@ -115,6 +137,14 @@ class PlaybackIndicatorRenderTest {
         assertEquals("the transport group stays on its row", true, hasColor(image, 220, 450, 234, 240) { red, green, blue -> red > 200 && green > 200 && blue > 200 })
     }
 
+    /**
+     * Renders [PlaybackIndicator] in an 18×14 scene at each time in [times].
+     *
+     * @param playing true draws bars. False draws the triangle.
+     * @param times nanosecond timestamps passed to the scene.
+     * @param name file name. The index is inserted before `.png`.
+     * @return the decoded frames, in [times] order.
+     */
     private fun frame(playing: Boolean, times: List<Long>, name: String): List<java.awt.image.BufferedImage> {
         val scene = ImageComposeScene(width = 18, height = 14, density = Density(1f)) {
             Box(Modifier.size(18.dp, 14.dp)) {
@@ -135,6 +165,14 @@ class PlaybackIndicatorRenderTest {
         return images
     }
 
+    /**
+     * Renders [StationPlayingContent] at 655×306 for [status] at each time in [times].
+     *
+     * @param status playback status passed to the content.
+     * @param times nanosecond timestamps passed to the scene.
+     * @param name file name. The index is inserted before `.png`.
+     * @return the decoded frames, in [times] order.
+     */
     private fun nowPlaying(status: PlaybackStatus, times: List<Long>, name: String): List<java.awt.image.BufferedImage> {
         val scene = ImageComposeScene(width = 655, height = 306, density = Density(1f)) {
             Box(Modifier.fillMaxSize().background(Color(0xFF1C1C1C))) {
@@ -163,8 +201,22 @@ class PlaybackIndicatorRenderTest {
         return images
     }
 
+    /**
+     * A horizontal ink run found in the now-playing status area.
+     *
+     * @property top first y of the run.
+     * @property bottom last y of the run.
+     * @property left leftmost ink in the run.
+     * @property textLeft next ink to the right of the indicator slot, or -1 when none is found.
+     */
     private data class StatusBand(val top: Int, val bottom: Int, val left: Int, val textLeft: Int)
 
+    /**
+     * First ink run in y 140 until 230, scanning x 20 until 220, plus the text ink to the right of the indicator.
+     *
+     * @param image now-playing frame.
+     * @return the band. Coordinates stay at their initial -1 or max values when no ink is found.
+     */
     private fun statusBand(image: java.awt.image.BufferedImage): StatusBand {
         var top = -1
         var bottom = -1
@@ -208,6 +260,14 @@ class PlaybackIndicatorRenderTest {
         return StatusBand(top, bottom, left, textLeft)
     }
 
+    /**
+     * Leftmost ink between [top] and [bottom], scanning x 20 until 220.
+     *
+     * @param image frame to scan.
+     * @param top first y, inclusive.
+     * @param bottom last y, inclusive.
+     * @return the leftmost x, or [Int.MAX_VALUE] when the band has no ink.
+     */
     private fun bandLeft(image: java.awt.image.BufferedImage, top: Int, bottom: Int): Int {
         var left = Int.MAX_VALUE
         for (y in top..bottom) {
@@ -219,10 +279,26 @@ class PlaybackIndicatorRenderTest {
         return left
     }
 
+    /**
+     * Crops an 18 px-wide strip at [band]'s left, from its top through its bottom.
+     *
+     * @param image frame to crop.
+     * @param band status band.
+     * @return the strip.
+     */
     private fun crop(image: java.awt.image.BufferedImage, band: StatusBand): java.awt.image.BufferedImage {
         return image.getSubimage(band.left, band.top, 18, band.bottom - band.top + 1)
     }
 
+    /**
+     * Leftmost and rightmost ink on row [y] from [start] until [end].
+     *
+     * @param image frame to scan.
+     * @param y row.
+     * @param start first x, inclusive.
+     * @param end last x, exclusive.
+     * @return the two x positions, or -1 to -1 when the row has no ink.
+     */
     private fun rowInk(image: java.awt.image.BufferedImage, y: Int, start: Int, end: Int): Pair<Int, Int> {
         var left = -1
         var right = -1
@@ -237,6 +313,12 @@ class PlaybackIndicatorRenderTest {
         return left to right
     }
 
+    /**
+     * Whether five ink runs share one bottom row.
+     *
+     * @param image indicator crop.
+     * @return true when the run bottoms are five equal values.
+     */
     private fun sameBaseline(image: java.awt.image.BufferedImage): Boolean {
         val bottoms = mutableListOf<Int>()
         var bottom = -1
@@ -260,6 +342,13 @@ class PlaybackIndicatorRenderTest {
         return bottoms.size == 5 && bottoms.distinct().size == 1
     }
 
+    /**
+     * Whether the crop is a triangle whose ink starts at the left and does not reach x = 12.
+     * Column 0 is taller than column 3, which is at least as tall as column 6.
+     *
+     * @param image indicator crop.
+     * @return true when those column counts match a left-aligned triangle.
+     */
     private fun isLeftAlignedTriangle(image: java.awt.image.BufferedImage): Boolean {
         val left = inkCount(image, 0)
         val middle = inkCount(image, 3)
@@ -268,6 +357,13 @@ class PlaybackIndicatorRenderTest {
         return left > middle && middle >= tip && tip > 0 && past == 0
     }
 
+    /**
+     * Whether columns 5, 9, and 13 get shorter in that order and column 13 still has ink.
+     * That is the right-pointing list triangle, not the left-aligned status triangle.
+     *
+     * @param image indicator crop.
+     * @return true when those column counts match.
+     */
     private fun isTriangle(image: java.awt.image.BufferedImage): Boolean {
         val left = inkCount(image, 5)
         val middle = inkCount(image, 9)
@@ -275,6 +371,12 @@ class PlaybackIndicatorRenderTest {
         return left > middle && middle > right && right > 0
     }
 
+    /**
+     * Ink runs on the bottom row.
+     *
+     * @param image indicator crop.
+     * @return the number of runs.
+     */
     private fun barCount(image: java.awt.image.BufferedImage): Int {
         var runs = 0
         var inside = false
@@ -289,6 +391,12 @@ class PlaybackIndicatorRenderTest {
         return runs
     }
 
+    /**
+     * Tallest ink count in each horizontal run.
+     *
+     * @param image indicator crop.
+     * @return one height per run.
+     */
     private fun columnHeights(image: java.awt.image.BufferedImage): List<Int> {
         val heights = mutableListOf<Int>()
         var run = 0
@@ -312,6 +420,13 @@ class PlaybackIndicatorRenderTest {
         return heights
     }
 
+    /**
+     * Whether every ink column reaches the bottom row, and the bottom row has ten ink columns.
+     * Five bars at 1.4 dp can cover two pixels each, so the count is columns rather than bars.
+     *
+     * @param image indicator crop.
+     * @return true when those columns all touch the bottom row.
+     */
     private fun sharesBaseline(image: java.awt.image.BufferedImage): Boolean {
         val bottom = image.height - 1
         var bars = 0
@@ -333,6 +448,14 @@ class PlaybackIndicatorRenderTest {
         return bars == 10
     }
 
+    /**
+     * First ink x from 50 until 220 between [top] and [bottom].
+     *
+     * @param image frame to scan.
+     * @param top first y, inclusive.
+     * @param bottom last y, inclusive.
+     * @return the x, or -1 when that band has no ink.
+     */
     private fun textOrigin(image: java.awt.image.BufferedImage, top: Int, bottom: Int): Int {
         for (x in 50 until 220) {
             for (y in top..bottom) {
@@ -344,6 +467,16 @@ class PlaybackIndicatorRenderTest {
         return -1
     }
 
+    /**
+     * Ink pixels in the inclusive rectangle.
+     *
+     * @param image frame to scan.
+     * @param left left edge, inclusive.
+     * @param right right edge, inclusive.
+     * @param top top edge, inclusive.
+     * @param bottom bottom edge, inclusive.
+     * @return the count.
+     */
     private fun inkIn(image: java.awt.image.BufferedImage, left: Int, right: Int, top: Int, bottom: Int): Int {
         var count = 0
         for (x in left..right) {
@@ -356,6 +489,13 @@ class PlaybackIndicatorRenderTest {
         return count
     }
 
+    /**
+     * Ink pixels in column [x].
+     *
+     * @param image crop to scan.
+     * @param x column.
+     * @return the count.
+     */
     private fun inkCount(image: java.awt.image.BufferedImage, x: Int): Int {
         var count = 0
         for (y in 0 until image.height) {
@@ -366,6 +506,17 @@ class PlaybackIndicatorRenderTest {
         return count
     }
 
+    /**
+     * First and last y that contain ink in the rectangle.
+     * [right] and the range are the caller's scan. [bottom] is inclusive.
+     *
+     * @param image frame to scan.
+     * @param left left edge, inclusive.
+     * @param right right edge, exclusive.
+     * @param top top edge, inclusive.
+     * @param bottom bottom edge, inclusive.
+     * @return the two y positions, or -1 to -1 when the rectangle has no ink.
+     */
     private fun inkSpan(image: java.awt.image.BufferedImage, left: Int, right: Int, top: Int, bottom: Int): Pair<Int, Int> {
         var first = -1
         var last = -1
@@ -383,6 +534,17 @@ class PlaybackIndicatorRenderTest {
         return first to last
     }
 
+    /**
+     * Whether [match] accepts any pixel in the rectangle.
+     *
+     * @param image frame to scan.
+     * @param left left edge, inclusive.
+     * @param right right edge, exclusive.
+     * @param top top edge, inclusive.
+     * @param bottom bottom edge, inclusive.
+     * @param match red, green, and blue test.
+     * @return true when a pixel matches.
+     */
     private fun hasColor(
         image: java.awt.image.BufferedImage,
         left: Int,
@@ -402,6 +564,14 @@ class PlaybackIndicatorRenderTest {
         return false
     }
 
+    /**
+     * Whether the pixel is light. Each channel must be greater than 180.
+     *
+     * @param image frame to sample.
+     * @param x sample x.
+     * @param y sample y.
+     * @return true when the pixel is light.
+     */
     private fun isInk(image: java.awt.image.BufferedImage, x: Int, y: Int): Boolean {
         val color = image.getRGB(x, y)
         val red = color shr 16 and 0xFF

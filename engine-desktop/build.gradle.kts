@@ -1,3 +1,7 @@
+/**
+ * Stdin/stdout protocol process. The WPF host does not launch it; applet-desktop
+ * depends on this project for the JSON types. Main class is the file-level main.
+ */
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {

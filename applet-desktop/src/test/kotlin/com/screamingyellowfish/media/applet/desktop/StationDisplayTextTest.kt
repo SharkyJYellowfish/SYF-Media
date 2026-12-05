@@ -1,3 +1,6 @@
+/**
+ * Station-list text, playing-screen track text, and the logo helpers covered by the classes below.
+ */
 package com.screamingyellowfish.media.applet.desktop
 
 import org.junit.Assert.assertEquals
@@ -7,7 +10,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.Executor
 
+/** List subtitle, decade badge, and the playing-screen track line. */
 class StationDisplayTextTest {
+    /**
+     * The subtitle keeps country, language, and the tags that are not the badge.
+     * A repeated language is dropped. A mixed-case directory name stays as sent. An empty tag list leaves the badge blank.
+     */
     @Test
     fun stationListUsesCountryLanguageAndTagsAndOmitsGaps() {
         assertEquals(
@@ -29,6 +37,9 @@ class StationDisplayTextTest {
         assertEquals("The United States Of America", readableDirectoryName("The United States Of America"))
     }
 
+    /**
+     * Separate artist and title are joined. A combined value is not split. Blank fields are skipped.
+     */
     @Test
     fun prefersSeparateArtistAndTitleAndKeepsCombinedTextWhole() {
         assertEquals("Ada Vega - Glass Hour", streamNowPlaying("Ada Vega", "Glass Hour", "something else"))
@@ -38,6 +49,10 @@ class StationDisplayTextTest {
         assertEquals("", streamNowPlaying(" ", "", null))
     }
 
+    /**
+     * A title that is only the station name is not the track and is not split into artist and title.
+     * A different title is kept. The source string names the field that was used.
+     */
     @Test
     fun stationNameInTheTitleIsNotTheSongAndIsNotSplit() {
         assertEquals(
@@ -55,6 +70,10 @@ class StationDisplayTextTest {
         )
     }
 
+    /**
+     * A stream filename and a URL are not the track, so the ICY title is shown whole.
+     * StreamTitle and StreamUrl are read from the metadata block. A missing field is null.
+     */
     @Test
     fun streamFilenameIsNotTheSongAndIcyTitleIsKeptWhole() {
         assertEquals(
@@ -77,7 +96,12 @@ class StationDisplayTextTest {
     }
 }
 
+/** Logo load ordering and the decode helpers used by the playing screen. */
 class StationArtworkTest {
+    /**
+     * Queued work is run newest first. The callbacks record the second logo, then null for the missing address, then null for the empty address.
+     * The first request does not appear in the callbacks.
+     */
     @Test
     fun laterLogoReplacesAnOlderResultAndAFailureDeliversNothing() {
         val queued = mutableListOf<Runnable>()
@@ -105,12 +129,18 @@ class StationArtworkTest {
         assertEquals(listOf("http://example.invalid/second", null, null), seen)
     }
 
+    /**
+     * An ftp address and a blank address return null.
+     */
     @Test
     fun refusesANonHttpLogoAddress() {
         assertNull(fetchStationLogo("ftp://example.invalid/logo.png"))
         assertNull(fetchStationLogo(""))
     }
 
+    /**
+     * A 1×1 PNG decodes. SVG text does not. An ICO that wraps that PNG decodes when the source is `site-icon`.
+     */
     @Test
     fun decodesAPngFixtureAndRejectsNonImageBytes() {
         val png = byteArrayOf(
@@ -131,7 +161,12 @@ class StationArtworkTest {
     }
 }
 
+/** List-logo cache: one fetch for a repeated row, and a failed row is fetched again. */
 class StationListLogoLoaderTest {
+    /**
+     * Two loads of one station share one queued fetch and one decode.
+     * After that result is cached, loading the station again does not queue. A different uuid with the same address fetches again.
+     */
     @Test
     fun scrollingBackReusesTheDecodedLogoWithoutAnotherFetch() {
         val queued = mutableListOf<Runnable>()
@@ -170,6 +205,11 @@ class StationListLogoLoaderTest {
         assertEquals("other", loader.cached(other))
     }
 
+    /**
+     * Calling the returned stop before the fetch runs still stores the result.
+     * A resolver that returns null is called again on the next load.
+     * With `maxEntries` of 2, storing a third logo drops the first. The test checks that the first is absent and the third remains.
+     */
     @Test
     fun leavingTheRowDoesNotCancelAndAFailureIsTriedAgain() {
         val queued = mutableListOf<Runnable>()
@@ -208,6 +248,14 @@ class StationListLogoLoaderTest {
         assertEquals("three", missing.cached(logoRequest("http://example.invalid/3")))
     }
 
+    /**
+     * Loader that queues work on [queued] and runs callbacks immediately.
+     *
+     * @param queued queue the executor appends to.
+     * @param resolve fetch stand-in.
+     * @param decode decode stand-in.
+     * @return the loader.
+     */
     private fun loader(
         queued: MutableList<Runnable>,
         resolve: (StationLogoRequest, () -> Boolean, java.util.concurrent.atomic.AtomicReference<java.net.HttpURLConnection?>) -> ResolvedLogo?,
@@ -222,10 +270,23 @@ class StationListLogoLoaderTest {
     }
 }
 
+/**
+ * A logo request whose uuid is `station`.
+ *
+ * @param favicon favicon address.
+ * @return the request.
+ */
 private fun logoRequest(favicon: String): StationLogoRequest {
     return StationLogoRequest(uuid = "station", name = "Station", faviconUrl = favicon, homepage = "")
 }
 
+/**
+ * A one-image ICO whose payload is [png].
+ * The header is a 6-byte icon directory and a 16-byte entry. The image offset is 22, and the size bytes are the PNG length.
+ *
+ * @param png PNG payload.
+ * @return the ICO bytes.
+ */
 private fun icoWithPng(png: ByteArray): ByteArray {
     val header = byteArrayOf(
         0, 0, 1, 0, 1, 0,

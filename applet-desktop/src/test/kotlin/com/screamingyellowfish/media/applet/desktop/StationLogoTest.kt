@@ -21,7 +21,17 @@ import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicInteger
 import javax.swing.SwingUtilities
 
+/**
+ * Station-logo resolution against a scripted fetch, a local socket, and an optional live directory.
+ */
 class StationLogoTest {
+    /**
+     * A directory favicon of 404 falls through to the homepage. The Squirrel page
+     * names the station, and its apple-touch icon is returned as `site-icon` and
+     * decodes. The second resolve reads the cache; the fetch lambda would throw
+     * if it were called. A parked page that does not name the station returns null.
+     * The recorded paths are the missing favicon, the home page, the icon, then the parked page.
+     */
     @Test
     fun homepageIconIsUsedWhenTheDirectoryLogoFailsAndAParkedSiteIsIgnored() {
         val png = onePixelPng()
@@ -60,6 +70,9 @@ class StationLogoTest {
         assertEquals(listOf("missing.png", "home", "logo.png", "park"), calls)
     }
 
+    /**
+     * A transient timeout followed by a PNG resolves as `directory` on the second fetch.
+     */
     @Test
     fun transientFailureRetriesAndALaterSelectionIsNotOverwritten() {
         val png = onePixelPng()
@@ -83,6 +96,9 @@ class StationLogoTest {
         assertEquals(2, tries)
     }
 
+    /**
+     * A 404 reported as transient is fetched [com.screamingyellowfish.media.applet.desktop.radio.NetworkRetry.MaxAttempts] times and still resolves to null.
+     */
     @Test
     fun http404IsTriedFiveTimes() {
         var tries = 0
@@ -101,6 +117,10 @@ class StationLogoTest {
         assertEquals(com.screamingyellowfish.media.applet.desktop.radio.NetworkRetry.MaxAttempts, tries)
     }
 
+    /**
+     * Queues an old [StationArtwork] load and a newer one on a manual executor.
+     * Running both jobs delivers only the newer decoded bytes.
+     */
     @Test
     fun aLaterSelectionIsNotOverwritten() {
         val queued = mutableListOf<Runnable>()
@@ -127,6 +147,11 @@ class StationLogoTest {
         assertEquals(listOf("new"), seen)
     }
 
+    /**
+     * Against a local server, [httpFetch] follows a 302 to a PNG that [logoImageBytes]
+     * and [decodeStationLogo] accept. An HTML response is not image bytes. An ICO
+     * that wraps a PNG decodes as `site-icon`. [renderProductionLogo] then paints the PNG URL.
+     */
     @Test
     fun httpRedirectAndIconContentReachTheProductionDecoder() {
         val png = onePixelPng()
@@ -161,6 +186,12 @@ class StationLogoTest {
         }
     }
 
+    /**
+     * Skipped unless the environment variable `SYF_LIVE_LOGO` is `1`.
+     * Resolves four Radio Browser station ids through [httpFetch] and a temporary [FileLogoCache].
+     * The movies id must resolve to null. The other three must decode to a bitmap
+     * with a positive width and height. Also paints the Squirrel favicon through [renderProductionLogo].
+     */
     @Test
     fun liveStationLogosUseTheProductionDecoder() {
         assumeTrue(System.getenv("SYF_LIVE_LOGO") == "1")
@@ -190,7 +221,14 @@ class StationLogoTest {
     }
 }
 
+/**
+ * Direct cover downloads: a separate cache, a rejected page, a transient retry, and a stale result.
+ */
 class TrackArtworkTest {
+    /**
+     * A PNG is stored in the cover cache and the second resolve does not fetch again.
+     * The logo cache has no row for that cover. An HTML page resolves to null and is not stored.
+     */
     @Test
     fun coverIsCachedApartFromLogosAndAPageIsNotACover() {
         val png = onePixelPng()
@@ -237,6 +275,10 @@ class TrackArtworkTest {
         assertNull(covers.read(artworkCacheKey("https://covers.example/page"), artworkCacheKey("https://covers.example/page")))
     }
 
+    /**
+     * A transient timeout then a PNG returns bytes on the second fetch.
+     * A later 404 that is not transient returns null. An empty URL returns null.
+     */
     @Test
     fun failedDownloadReturnsNothingAndATransientFailureIsRetried() {
         val png = onePixelPng()
@@ -273,6 +315,12 @@ class TrackArtworkTest {
         assertNull(resolveTrackArtwork("", MemoryLogoCache(), { false }, null, fetch, pause = {}))
     }
 
+    /**
+     * Two covers are queued for one station and the newer job runs first.
+     * The delivered values are the newer URL, then null for a missing cover on
+     * another station, then the URL loaded after [StationArtwork.cancel].
+     * The older queued cover is not delivered.
+     */
     @Test
     fun lateCoverDoesNotReplaceTheCurrentTrack() {
         val queued = mutableListOf<Runnable>()
@@ -305,6 +353,14 @@ class TrackArtworkTest {
     }
 }
 
+/**
+ * Composes [StationPlayingContent] on a software Skia scene of 655 by 306.
+ * Polls until pixel (560, 146), ignoring alpha, is not the display background `1C1C1C`,
+ * or eight seconds pass. Sleeps 40 ms between attempts.
+ *
+ * @param faviconUrl Passed as the playing screen's logo URL.
+ * @throws AssertionError when that pixel is still the background at the deadline.
+ */
 private fun renderProductionLogo(faviconUrl: String) {
     System.setProperty("skiko.renderApi", "SOFTWARE")
     val scene = ImageComposeScene(width = 655, height = 306, density = Density(1f)) {
@@ -344,6 +400,16 @@ private fun renderProductionLogo(faviconUrl: String) {
     }
 }
 
+/**
+ * Reads one request from [socket] and answers it.
+ * `/old` is a 302 to `/logo.png` on [port]. `/page` is a small HTML document.
+ * `/favicon.ico` is [icoWrapping] of [png]. Anything else is [png] as `image/png`.
+ *
+ * @param socket Accepted connection. Closed by the caller.
+ * @param port Port written into the redirect Location.
+ * @param png PNG body used for the image and the ICO payload.
+ * @param hits Incremented once per accepted connection.
+ */
 private fun respond(socket: Socket, port: Int, png: ByteArray, hits: AtomicInteger) {
     hits.incrementAndGet()
     val input = socket.getInputStream()
@@ -374,35 +440,81 @@ private fun respond(socket: Socket, port: Int, png: ByteArray, hits: AtomicInteg
     output.flush()
 }
 
+/**
+ * HTTP/1.1 200 header block, including the blank line, for [size] bytes of [type].
+ *
+ * @param type Content-Type value.
+ * @param size Content-Length value.
+ * @return The header text.
+ */
 private fun head(type: String, size: Int): String {
     return "HTTP/1.1 200 OK\r\nContent-Type: $type\r\nContent-Length: $size\r\nConnection: close\r\n\r\n"
 }
 
+/**
+ * Adapts [body] to the logo fetch signature. The cancel callback is ignored.
+ *
+ * @param body Response for one URL.
+ * @return A fetch function of URL and cancel flag.
+ */
 private fun scripted(body: (String) -> LogoFetch): (String, () -> Boolean) -> LogoFetch {
     return { url, _ -> body(url) }
 }
 
+/**
+ * Homepage whose title and body contain `Squirrel` and whose apple-touch icon is `/logo.png`.
+ *
+ * @return The HTML document.
+ */
 private fun squirrelPage(): String {
     return "<html><head><title>Squirrel FM</title><link rel=\"apple-touch-icon\" href=\"/logo.png\"></head><body>Squirrel</body></html>"
 }
 
+/**
+ * Page titled `Domain` with an icon link and no station token. [siteIdentifiesStation] rejects it for Squirrel FM.
+ *
+ * @return The HTML document.
+ */
 private fun parkedPage(): String {
     return "<html><head><title>Domain</title><link rel=\"icon\" href=\"/logo.png\"></head><body>Do Not Sell or Share My Personal Information</body></html>"
 }
 
+/**
+ * In-memory [LogoCache]. A read returns bytes only when the stored signature equals the requested one.
+ * It does not apply [safeLogoId] or [MAX_LOGO_BYTES].
+ */
 private class MemoryLogoCache : LogoCache {
+    /** Signature and bytes stored for each id. */
     private val rows = mutableMapOf<String, Pair<String, ByteArray>>()
 
+    /**
+     * @param uuid Cache id.
+     * @param signature Required signature.
+     * @return Stored bytes, or null on a miss or a signature mismatch.
+     */
     override fun read(uuid: String, signature: String): ByteArray? {
         val row = rows[uuid] ?: return null
         return if (row.first == signature) row.second else null
     }
 
+    /**
+     * Replaces any previous row for [uuid].
+     *
+     * @param uuid Cache id.
+     * @param signature Signature returned by a later matching read.
+     * @param bytes Bytes returned by that read.
+     */
     override fun write(uuid: String, signature: String, bytes: ByteArray) {
         rows[uuid] = signature to bytes
     }
 }
 
+/**
+ * An 8-by-8 opaque red PNG encoded with Skia. The function name says one pixel; the bitmap is 8 by 8.
+ *
+ * @return The encoded bytes.
+ * @throws IllegalStateException when Skia returns no encoded data.
+ */
 private fun onePixelPng(): ByteArray {
     val bitmap = org.jetbrains.skia.Bitmap()
     bitmap.allocN32Pixels(8, 8)
@@ -416,6 +528,14 @@ private fun onePixelPng(): ByteArray {
     return bytes
 }
 
+/**
+ * ICO container with one entry whose image bytes are [png].
+ * The header says type 1 and count 1. The entry says width 1, height 1, and bit count 32.
+ * The payload starts at offset 22. Those entry dimensions are not the PNG's dimensions.
+ *
+ * @param png Image payload appended after the header.
+ * @return Header plus [png].
+ */
 private fun icoWrapping(png: ByteArray): ByteArray {
     val size = png.size
     val offset = 22
@@ -432,14 +552,36 @@ private fun icoWrapping(png: ByteArray): ByteArray {
         ) + png
 }
 
+/**
+ * [httpFetch] with no connection slot, used by the live logo test.
+ *
+ * @param url Address to request.
+ * @param cancelled Passed through to [httpFetch].
+ * @return The fetch result.
+ */
 private fun liveFetch(url: String, cancelled: () -> Boolean): LogoFetch {
     return httpFetch(url, cancelled, null)
 }
 
+/**
+ * Loads `https://de1.api.radio-browser.info/json/stations/byuuid/` plus [uuid]
+ * and copies the JSON string fields `name`, `favicon`, and `homepage`.
+ * The field scan is a regular expression, not a JSON parser. `\/` and `\"` in a value are unescaped.
+ *
+ * @param uuid Station id appended to the Radio Browser path.
+ * @return A request with that uuid and the three fields.
+ * @throws java.io.IOException when the HTTP read fails.
+ */
 private fun liveRequest(uuid: String): StationLogoRequest {
     val body = java.net.URI("https://de1.api.radio-browser.info/json/stations/byuuid/$uuid").toURL().openStream().use {
         it.readBytes().toString(Charsets.UTF_8)
     }
+    /**
+     * First JSON string value of [name] in the response body, or empty when the pattern does not match.
+     *
+     * @param name Field name to find.
+     * @return The unescaped value, or an empty string.
+     */
     fun field(name: String): String {
         val match = Regex("\"$name\"\\s*:\\s*\"((?:\\\\.|[^\"])*)\"").find(body)
         return match?.groupValues?.get(1)?.replace("\\/", "/")?.replace("\\\"", "\"").orEmpty()

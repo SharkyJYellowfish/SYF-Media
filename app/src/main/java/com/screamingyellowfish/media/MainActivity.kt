@@ -13,7 +13,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.tooling.preview.Preview
 import com.screamingyellowfish.media.ui.theme.SYFMediaTheme
 
+/**
+ * Android entry activity. Shows the template greeting. Desktop playback is not
+ * started here. The activity owns the Compose view for its lifetime.
+ */
 class MainActivity : ComponentActivity() {
+    /**
+     * Enables edge-to-edge and sets the themed greeting. [savedInstanceState] is unused.
+     * Called on the main thread by the platform.
+     */
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -30,6 +38,12 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+/**
+ * Renders `Hello` plus [name]. Called from [MainActivity] and [GreetingPreview].
+ *
+ * @param name Name inserted into the greeting. Not localized.
+ * @param modifier Padding from the scaffold, or the default empty modifier.
+ */
 @Composable
 fun Greeting(name: String, modifier: Modifier = Modifier) {
     Text(
@@ -38,6 +52,7 @@ fun Greeting(name: String, modifier: Modifier = Modifier) {
     )
 }
 
+/** Studio preview of [Greeting] with the name Android. Not used at runtime. */
 @Preview(showBackground = true)
 @Composable
 fun GreetingPreview() {

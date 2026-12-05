@@ -1,3 +1,7 @@
+/**
+ * Offscreen Countries and Web Radio menu frames at 655×306.
+ * Uses the same [ImageComposeScene] path as [HeaderPreview]. No window is opened.
+ */
 package com.screamingyellowfish.media.applet.desktop
 
 import androidx.compose.ui.ImageComposeScene
@@ -20,6 +24,11 @@ import javax.imageio.ImageIO
  * ImageComposeScene path as [HeaderPreview]. No window is opened.
  */
 class CountriesScreenRenderTest {
+    /**
+     * The menu and the countries header draw the gold eyebrow, the search mark, and the gear.
+     * Four row borders are sampled 46 px apart. The next sample, at y = 283, is the page background.
+     * A short label leaves tile fill at (110, 120). A long label reaches the truncation area and does not cross the column gap.
+     */
     @Test
     fun countriesHeaderAndGridMatchTheApprovedLayout() {
         System.setProperty("skiko.renderApi", "SOFTWARE")
@@ -57,6 +66,7 @@ class CountriesScreenRenderTest {
         assertEquals("fifth row is outside the viewport", 0x1C1C1C, topImage.getRGB(100, 283) and 0xFFFFFF)
         assertEquals("short label is centered, not flush left", 0x2A2A2A, topImage.getRGB(110, 120) and 0xFFFFFF)
 
+        // The long label must exist and must not be one of the first eight items, which the first frame already shows.
         val longIndex = menu.items.indexOfFirst { it.label.length >= 34 }
         assertTrue(longIndex >= 8)
         runBlocking { presenter.countryGridState.scrollToItem(longIndex) }
@@ -66,6 +76,14 @@ class CountriesScreenRenderTest {
         assertTrue("long label reaches the truncation area", containsInk(scrolledImage, 280, 108, 330, 132))
     }
 
+    /**
+     * Renders [presenter] once at 655×306 and writes `build/header-compare/[name]`.
+     *
+     * @param presenter presenter whose current screen is drawn.
+     * @param name file name.
+     * @return the written path.
+     * @throws IllegalStateException when Skia returns no PNG bytes.
+     */
     private fun render(presenter: WebRadioPresenter, name: String): Path {
         val scene = ImageComposeScene(width = 655, height = 306, density = Density(1f)) {
             WebRadioApp(presenter)
@@ -80,8 +98,25 @@ class CountriesScreenRenderTest {
         return file
     }
 
+    /**
+     * Decodes [file] with ImageIO.
+     *
+     * @param file PNG written by [render].
+     * @return the image.
+     */
     private fun read(file: Path) = ImageIO.read(file.toFile())
 
+    /**
+     * Whether the rectangle contains a gold-like pixel: red above 180, green above 150, and blue below 100.
+     * This is not an exact match of the header gold constant.
+     *
+     * @param image frame to scan.
+     * @param left left edge, inclusive.
+     * @param top top edge, inclusive.
+     * @param right right edge, exclusive.
+     * @param bottom bottom edge, exclusive.
+     * @return true when such a pixel is found.
+     */
     private fun containsGold(image: java.awt.image.BufferedImage, left: Int, top: Int, right: Int, bottom: Int) =
         contains(image, left, top, right, bottom) { color ->
             val red = color shr 16 and 0xFF
@@ -90,9 +125,31 @@ class CountriesScreenRenderTest {
             red > 180 && green > 150 && blue < 100
         }
 
+    /**
+     * Whether the rectangle contains header ink `0xF3F3F3`.
+     * The right and bottom edges are excluded.
+     *
+     * @param image frame to scan.
+     * @param left left edge, inclusive.
+     * @param top top edge, inclusive.
+     * @param right right edge, exclusive.
+     * @param bottom bottom edge, exclusive.
+     * @return true when that ink is found.
+     */
     private fun containsInk(image: java.awt.image.BufferedImage, left: Int, top: Int, right: Int, bottom: Int) =
         contains(image, left, top, right, bottom) { color -> color and 0xFFFFFF == 0xF3F3F3 }
 
+    /**
+     * Whether [match] accepts any pixel in the rectangle. The right and bottom edges are excluded.
+     *
+     * @param image frame to scan.
+     * @param left left edge, inclusive.
+     * @param top top edge, inclusive.
+     * @param right right edge, exclusive.
+     * @param bottom bottom edge, exclusive.
+     * @param match pixel test. The argument is the raw [java.awt.image.BufferedImage.getRGB] value.
+     * @return true when a pixel matches.
+     */
     private fun contains(
         image: java.awt.image.BufferedImage,
         left: Int,

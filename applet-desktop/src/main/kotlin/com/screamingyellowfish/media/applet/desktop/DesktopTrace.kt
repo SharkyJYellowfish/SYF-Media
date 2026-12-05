@@ -1,3 +1,7 @@
+/**
+ * Stderr trace for the desktop applet.
+ * Lines are written as the caller supplies them. This file does not redact.
+ */
 package com.screamingyellowfish.media.applet.desktop
 
 import com.sun.jna.platform.win32.Kernel32
@@ -11,14 +15,30 @@ import java.util.concurrent.atomic.AtomicBoolean
  * debugger attached to SyfMedia.DesktopHost.exe sees it once.
  */
 internal object DesktopTrace {
+    /** Timestamp prefix for [format]. Local date-time, millisecond precision. */
     private val timestamp = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS")
+
+    /** Set after the first [onFirstDraw] event. [start] and [shutdown] do not clear it. */
     private val firstDrawLogged = AtomicBoolean(false)
+
+    /** Set after the first [onFirstStationRows] event. [start] and [shutdown] do not clear it. */
     private val firstStationRowsLogged = AtomicBoolean(false)
+
+    /** [System.nanoTime] origin from [start], or 0 before the first start. */
     private var startNs = 0L
+
+    /** Attempt stored by [start]. Printed on every [format] line. */
     private var attemptId = 0
+
+    /** Session stored by [start]. A blank session is stored as `"0"`. */
     private var sessionId = "0"
 
-    /** Stopwatch origin. Writing stderr does not wait on the host. */
+    /**
+     * Stopwatch origin. Writing stderr does not wait on the host.
+     *
+     * @param session session id printed on later lines. Blank becomes `"0"`.
+     * @param attempt attempt id printed on later lines.
+     */
     fun start(session: String, attempt: Int) {
         sessionId = session.ifBlank { "0" }
         attemptId = attempt
@@ -27,6 +47,11 @@ internal object DesktopTrace {
         emit("main entered pid=$pid tracePipeline=stderr-host")
     }
 
+    /**
+     * Milliseconds since [start].
+     *
+     * @return 0 when [start] has not run. After [start], the elapsed time from that call. A later [start] replaces the origin.
+     */
     fun elapsedMs(): Long {
         if (startNs == 0L) {
             return 0L
@@ -34,8 +59,22 @@ internal object DesktopTrace {
         return (System.nanoTime() - startNs) / 1_000_000L
     }
 
+    /**
+     * Session id stored by [start].
+     *
+     * @return the stored session, or `"0"` before [start].
+     */
     fun sessionId(): String = sessionId
 
+    /**
+     * Writes a start line, runs [block], then writes an end line with `spanMs`.
+     * The end line is written from `finally`, including when [block] throws. The exception still propagates.
+     *
+     * @param name span name. The lines are `"$name start"` and `"$name end"`.
+     * @param extra text appended to both lines. Empty adds nothing.
+     * @param block work to time.
+     * @return the result of [block].
+     */
     inline fun <T> span(name: String, extra: String = "", block: () -> T): T {
         val t0 = System.nanoTime()
         event("$name start", extra)
@@ -47,25 +86,57 @@ internal object DesktopTrace {
         }
     }
 
+    /**
+     * Writes a short stage line to stderr and flushes it.
+     * The line is `applet-desktop: progress stage=...`, without the [format] timestamp prefix.
+     *
+     * @param stage stage token printed after `stage=`.
+     */
     fun progress(stage: String) {
         System.err.println("applet-desktop: progress stage=$stage")
         System.err.flush()
     }
 
+    /**
+     * Writes [name] and, when [extra] is not empty, a space plus [extra].
+     * The text is not redacted here.
+     *
+     * @param name event name.
+     * @param extra detail appended after a space. Empty omits the space and the detail.
+     */
     fun event(name: String, extra: String = "") {
         val detail = if (extra.isEmpty()) "" else " $extra"
         emit(name + detail)
     }
 
+    /**
+     * Writes a Win32 call result together with [Kernel32.GetLastError] on this thread.
+     * Call this immediately after the Win32 call. The last-error value is thread-local and is not cleared here.
+     *
+     * @param name event name, usually the Win32 function.
+     * @param ok value the caller treats as success.
+     * @param extra further detail. Empty omits it.
+     */
     fun win32(name: String, ok: Boolean, extra: String = "") {
         val error = Kernel32.INSTANCE.GetLastError()
         event(name, "ok=$ok lastError=$error${if (extra.isEmpty()) "" else " $extra"}")
     }
 
+    /**
+     * Writes the exception class, message, and stack trace.
+     * The message is included as [Throwable.message] reports it. It is not redacted.
+     *
+     * @param name event name.
+     * @param ex exception to record.
+     */
     fun exception(name: String, ex: Throwable) {
         event(name, ex::class.simpleName + ": " + ex.message + "\n" + ex.stackTraceToString().trim())
     }
 
+    /**
+     * Writes `first Compose draw completed` once.
+     * Does nothing when [start] has not run, or when this event was already written. The flag stays set across [start] and [shutdown].
+     */
     fun onFirstDraw() {
         if (startNs == 0L || !firstDrawLogged.compareAndSet(false, true)) {
             return
@@ -73,6 +144,13 @@ internal object DesktopTrace {
         event("first Compose draw completed")
     }
 
+    /**
+     * Writes `first station rows drawn` once, with the country and count from this call.
+     * Later calls are ignored, including calls for another country. The flag stays set across [start] and [shutdown].
+     *
+     * @param countryCode country printed as `country=`.
+     * @param count row count printed as `count=`.
+     */
     fun onFirstStationRows(countryCode: String, count: Int) {
         if (!firstStationRowsLogged.compareAndSet(false, true)) {
             return
@@ -80,10 +158,18 @@ internal object DesktopTrace {
         event("first station rows drawn", "country=$countryCode count=$count")
     }
 
+    /** No-op. Present so callers can mark process end without a second sink to close. */
     fun shutdown() {
     }
 
+    /**
+     * Writes one formatted line to stderr and flushes it.
+     * The message is copied through as given.
+     *
+     * @param message text after the [format] prefix.
+     */
     private fun emit(message: String) {
+        // The text is copied through as the caller passed it. This object does not redact.
         val line = format(message)
         try {
             System.err.println(line)
@@ -95,7 +181,14 @@ internal object DesktopTrace {
         }
     }
 
+    /**
+     * Builds the prefixed trace line.
+     *
+     * @param message caller text, already including any extra detail.
+     * @return one line with timestamp, pid, thread id, session, attempt, and elapsed milliseconds.
+     */
     private fun format(message: String): String {
+        // Thread.id is deprecated. The trace still prints that id.
         @Suppress("DEPRECATION")
         val threadId = Thread.currentThread().id
         val pid = ProcessHandle.current().pid()

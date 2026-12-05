@@ -1,3 +1,9 @@
+/**
+ * Compose screens for the desktop applet. Station-list scroll, character jumps,
+ * the end anchor, and the idle return live here. Directory pages and playback
+ * are owned by [WebRadioPresenter]. The station count is a fixed foot in the
+ * navigation strip, not a list row, so list indexes stay station indexes.
+ */
 package com.screamingyellowfish.media.applet.desktop
 
 import androidx.compose.animation.core.LinearEasing
@@ -91,15 +97,25 @@ import com.screamingyellowfish.media.engine.Station
 import com.screamingyellowfish.media.engine.StationCatalog
 import kotlinx.coroutines.launch
 
+/** Fill of the web-radio surface. */
 private val DisplayBackground = Color(0xFF1C1C1C)
+/** Fill of an enabled browse tile, a country cell, and the sort menu. */
 private val TileBackground = Color(0xFF2A2A2A)
+/** Border of an enabled browse tile, an unfocused country cell, and the sort menu. */
 private val TileBorder = Color(0xFF5C5C5C)
+/** Fill of a browse tile whose item is not enabled. */
 private val DisabledTile = Color(0xFF232323)
+/** Border of a browse tile whose item is not enabled. */
 private val DisabledBorder = Color(0xFF3A3A3A)
+/** Color of primary labels, station names, nav glyphs, and the play mark. */
 private val TextPrimary = Color(0xFFF3F3F3)
+/** Color of disabled tile content and the station-logo fallback letter. */
 private val TextMuted = Color(0xFF737373)
+/** Hairline drawn along the bottom of a station row that has another row after it. */
 private val Divider = Color(0xFF4A4A4A)
+/** Highlight under a selected browse tile, the Retry label, and a clickable nav-strip foot. */
 private val Accent = Color(0xFFF0C400)
+/** Border of a country cell while its click interaction is focused. */
 private val FocusRing = Color(0xFF8A8A8A)
 
 /**
@@ -127,6 +143,14 @@ internal fun WebRadioApp(presenter: WebRadioPresenter) {
     }
 }
 
+/**
+ * Online radio tile board. Placeholder items are skipped. Each remaining item is
+ * placed in row-major order at a fixed offset: four columns and two rows.
+ * Back calls [WebRadioPresenter.returnToSource].
+ *
+ * @param screen Tile screen. [AppScreen.Tiles.items] supplies the tiles.
+ * @param presenter Selection and the return to the source screen.
+ */
 @Composable
 private fun OnlineRadioBoard(screen: AppScreen.Tiles, presenter: WebRadioPresenter) {
     AppletHeader(
@@ -150,6 +174,12 @@ private fun OnlineRadioBoard(screen: AppScreen.Tiles, presenter: WebRadioPresent
     }
 }
 
+/**
+ * Country menu as a two-column grid. The scrollbar uses [WebRadioPresenter.countryGridState].
+ *
+ * @param screen Menu title and country items.
+ * @param presenter Selection and back.
+ */
 @Composable
 private fun CountryDirectory(screen: AppScreen.Menu, presenter: WebRadioPresenter) {
     AppletHeader(
@@ -183,6 +213,13 @@ private fun CountryDirectory(screen: AppScreen.Menu, presenter: WebRadioPresente
     }
 }
 
+/**
+ * Notice text under the screen title. The back control is shown only when
+ * [AppScreen.Notice.allowsBack] is true.
+ *
+ * @param screen Title, message, and whether back is allowed.
+ * @param presenter Back handler.
+ */
 @Composable
 private fun DirectoryNotice(screen: AppScreen.Notice, presenter: WebRadioPresenter) {
     AppletHeader(
@@ -204,6 +241,18 @@ private fun DirectoryNotice(screen: AppScreen.Notice, presenter: WebRadioPresent
     }
 }
 
+/**
+ * Country station list. Loaded stations are the lazy-list items, so item index
+ * zero is the first station. The count, and Loading or Retry while rows are
+ * already showing, are drawn in the nav-strip foot rather than as a list row.
+ * That keeps character jumps, list-return centering, and the bottom edge on
+ * station indexes and on a content height of station count times row height.
+ * An empty directory is the exception: its loading text, error row, or
+ * "No stations found." message is a list item, and the foot is blank.
+ *
+ * @param screen Country name and code for this directory.
+ * @param presenter List state, the station snapshot, playback, and navigation.
+ */
 @Composable
 private fun StationDirectory(screen: AppScreen.StationList, presenter: WebRadioPresenter) {
     val snapshot = presenter.stationSnapshot
@@ -211,14 +260,19 @@ private fun StationDirectory(screen: AppScreen.StationList, presenter: WebRadioP
         DesktopTrace.onFirstStationRows(snapshot.countryCode, snapshot.stations.size)
     }
     val listState = presenter.stationListState(screen.countryCode)
+    // Unkeyed remembers. The sort label, the open menu, and the menu anchor survive
+    // recomposition for as long as this list stays composed, including a country change.
+    // Choosing a label does not reorder the rows. Leaving the list drops the remembered values.
     var sort by remember { mutableStateOf(StationListSort.Az) }
     var sortOpen by remember { mutableStateOf(false) }
     var sortAnchor by remember { mutableStateOf(IntOffset.Zero) }
     var sortAnchorSize by remember { mutableStateOf(IntSize.Zero) }
+    // Keyed by country code. Another country starts a new cursor, still unengaged, on its initial jump key.
     val characterCursor = remember(screen.countryCode) { StationCharacterCursor() }
     val stationNames = snapshot.stations.map { it.name }
     characterCursor.replaceStations(stationNames)
     val returnIndex = presenter.listReturnIndex(screen.countryCode, snapshot.stations)
+    // A pending return from detail engages the cursor, so the initial-letter scroll does not also run.
     if (presenter.listReturnPending(screen.countryCode)) {
         characterCursor.engage()
     }
@@ -227,12 +281,18 @@ private fun StationDirectory(screen: AppScreen.StationList, presenter: WebRadioP
     if (characterCursor.engaged && !characterCursor.held) {
         characterCursor.followVisible(visibleName)
     }
+    // While the arrow is held, before any gesture, or while a jump is pinned, show the cursor's glyph.
+    // Otherwise show the jump key of the first visible station.
     val shownCharacter = if (characterCursor.held || !characterCursor.engaged || characterCursor.pinned) {
         characterCursor.glyph
     } else {
         stationJumpKey(visibleName.orEmpty())?.glyph.orEmpty()
     }
     val initialAnchor = characterCursor.initialAnchor()
+    // Initial scroll. The key is the first station index of the opening jump key, so a later
+    // directory page runs this again when that index changes. It does nothing once the cursor
+    // is engaged, and nothing when that row is already flush with the top. programmaticScroll
+    // is held across the scroll and one frame so the idle collector does not treat it as a user scroll.
     LaunchedEffect(initialAnchor) {
         val index = initialAnchor ?: return@LaunchedEffect
         if (characterCursor.engaged) return@LaunchedEffect
@@ -250,6 +310,10 @@ private fun StationDirectory(screen: AppScreen.StationList, presenter: WebRadioP
     val density = LocalDensity.current
     val rowPx = with(density) { StationRowHeight.roundToPx() }
     val viewportPx = with(density) { StationListViewport.roundToPx() }
+    // List-return centering. returnIndex is the station being held, once that row has loaded.
+    // The loaded count is a key so a later page can place that station in the viewport center
+    // again. A user gesture clears the return, which makes returnIndex null and stops this.
+    // centeredStationScroll stops at the station rows; there is no trailing spacer.
     LaunchedEffect(returnIndex, stationNames.size, rowPx, viewportPx) {
         val index = returnIndex ?: return@LaunchedEffect
         val position = centeredStationScroll(
@@ -272,6 +336,9 @@ private fun StationDirectory(screen: AppScreen.StationList, presenter: WebRadioP
             characterCursor.programmaticScroll = false
         }
     }
+    // End anchor. After the bottom arrow is released, endAnchored stays set. The station
+    // count is a key, so a later page scrolls again and the last loaded station stays on
+    // the bottom edge. The scroll is programmatic, so it does not clear the anchor.
     LaunchedEffect(characterCursor.endAnchored, stationNames.size, rowPx, viewportPx) {
         if (!characterCursor.endAnchored) return@LaunchedEffect
         val target = bottomEdgeScroll(stationNames.size, rowPx, viewportPx)
@@ -289,6 +356,7 @@ private fun StationDirectory(screen: AppScreen.StationList, presenter: WebRadioP
             characterCursor.programmaticScroll = false
         }
     }
+    // An open sort menu holds the idle return. Closing the menu, or leaving composition, ends that gesture.
     DisposableEffect(sortOpen) {
         if (!sortOpen) {
             return@DisposableEffect onDispose { }
@@ -329,6 +397,7 @@ private fun StationDirectory(screen: AppScreen.StationList, presenter: WebRadioP
             .size(591.dp, 184.dp),
     ) {
         Row(Modifier.fillMaxSize()) {
+            // Foot text is the count, Loading, or Retry. It is not a lazy-list item. See stationStripFoot.
             StationNavStrip(
                 character = shownCharacter,
                 foot = stationStripFoot(snapshot),
@@ -386,6 +455,7 @@ private fun StationDirectory(screen: AppScreen.StationList, presenter: WebRadioP
             )
         }
     }
+        // The scrim sits under the menu. A tap on the scrim closes it. Menu taps hit the menu, which is drawn later.
         if (sortOpen) {
             Box(
                 Modifier
@@ -422,7 +492,16 @@ private fun Modifier.stationListIdle(
     listState: LazyListState,
     characterCursor: StationCharacterCursor,
 ): Modifier {
+    // Unkeyed. One mutable cell so a key callback can record a held navigation key without Compose state.
     val keyboardHeld = remember { intArrayOf(0) }
+    // User scroll versus programmatic scroll. Opening, list-return, end-anchor, and arrow
+    // scrolls set programmaticScroll around scrollToItem. That flag is a hold count: true
+    // increments it and false decrements it, so overlapping programmatic scrolls stay flagged
+    // until each one clears. Those scrolls do not clear list-return, do not unpin the character,
+    // and do not restart the idle timer. A scroll that begins while the count is zero is the
+    // user's. It unpins the character, clears the end anchor, engages the cursor, clears
+    // list-return, and holds the idle return until the scroll stops. The presenter arms that
+    // return for STATION_LIST_IDLE_MS when the gesture depth returns to zero and a station is playing.
     LaunchedEffect(listState, characterCursor) {
         var held = false
         try {
@@ -447,6 +526,8 @@ private fun Modifier.stationListIdle(
             }
         }
     }
+    // If this modifier leaves composition while a navigation key is down, end that gesture
+    // so the idle timer is not left held.
     DisposableEffect(presenter) {
         onDispose {
             if (keyboardHeld[0] == 1) {
@@ -456,6 +537,7 @@ private fun Modifier.stationListIdle(
         }
     }
     return this
+        // Key down starts one idle gesture; key up ends it. The handler returns false, so the key is not consumed.
         .onPreviewKeyEvent { event ->
             if (event.key.isStationListNavigation()) {
                 when (event.type) {
@@ -474,6 +556,7 @@ private fun Modifier.stationListIdle(
             }
             false
         }
+        // Press through release on the Initial pass. A move that never goes down does not start a gesture.
         .pointerInput(presenter, characterCursor) {
             awaitEachGesture {
                 awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
@@ -493,6 +576,13 @@ private fun Modifier.stationListIdle(
         }
 }
 
+/**
+ * Keys that hold the station-list idle return while they are down.
+ * Directional arrows, page up, page down, home, end, and tab.
+ *
+ * @receiver Key from the preview event.
+ * @return True when a press of this key should start the idle gesture.
+ */
 private fun Key.isStationListNavigation(): Boolean {
     return this == Key.DirectionUp ||
         this == Key.DirectionDown ||
@@ -505,32 +595,64 @@ private fun Key.isStationListNavigation(): Boolean {
         this == Key.Tab
 }
 
+/**
+ * Station detail screen. The playing layout is [StationPlaying].
+ *
+ * @param screen Detail the presenter is showing.
+ * @param presenter Passed through to [StationPlaying].
+ */
 @Composable
 private fun StationDetails(screen: AppScreen.StationDetail, presenter: WebRadioPresenter) {
     StationPlaying(screen, presenter)
 }
 
-/** Local preview only. Choosing a label does not reorder the directory. */
+/**
+ * Local preview only. Choosing a label does not reorder the directory.
+ *
+ * @property label Caption drawn in the header control and in the menu.
+ */
 private enum class StationListSort(val label: String) {
+    /** Ascending caption. The directory order is unchanged. */
     Az("A–Z"),
+    /** Descending caption. The directory order is unchanged. */
     Za("Z–A"),
+    /** Genre caption. The directory order is unchanged. */
     Genre("Genre"),
 }
 
+/** Menu order: A–Z, Z–A, then Genre. */
 private val StationListSorts = listOf(StationListSort.Az, StationListSort.Za, StationListSort.Genre)
 
-/** Left strip inside the 591×184 list. Five equal cells share the full height. */
+/** Width of the left navigator inside the station list. */
 private val StationNavWidth = 64.dp
+/** Gap between the navigator and the station rows. */
 private val StationNavGap = 4.dp
+/** Canvas size of one nav chevron. */
 private val StationNavIconSize = 24.dp
+/** Fixed height of the count line under the five nav cells. The cells share the height that remains. */
 private val StationNavFoot = 14.dp
+/** Width of the sort control in the station-list header. */
 private val StationSortWidth = 112.dp
+/** Width of the open sort menu. Its right edge is aligned to the sort control. */
 private val SortMenuWidth = 140.dp
+/** Height of one sort-menu row. */
 private val SortMenuRow = 40.dp
+/** Type size of the sort label and of each menu row. */
 private val SortCaptionSize = 16.sp
+/** Fill of the sort-menu row that matches the remembered selection. */
 private val SortSelected = Color(0xFF333333)
+/** Type size of a nav glyph whose [String.length] is 1. Longer text, including SPC, uses 14.sp. */
 private val NavCharacterSize = 22.sp
 
+/**
+ * Sort caption in the header. A tap toggles the menu. Placement reports the
+ * control's position in the root and its size, and the caller stores them only
+ * when the value changes.
+ *
+ * @param label Current [StationListSort.label].
+ * @param onClick Invoked on a tap.
+ * @param onPlaced Root position and pixel size of this control.
+ */
 @Composable
 private fun StationSortSelector(
     label: String,
@@ -562,6 +684,11 @@ private fun StationSortSelector(
     }
 }
 
+/**
+ * Downward chevron beside the sort caption.
+ *
+ * @param modifier Canvas size. The selector passes 14.dp.
+ */
 @Composable
 private fun SortCaret(modifier: Modifier) {
     Canvas(modifier) {
@@ -576,6 +703,22 @@ private fun SortCaret(modifier: Modifier) {
     }
 }
 
+/**
+ * Left navigator. Five weighted cells — jump to top, previous character, the
+ * current character, next character, jump to bottom — share the height left
+ * after [StationNavFoot]. The foot is outside the lazy list. [stationStripFoot]
+ * explains why the station count is drawn there.
+ * A [character] with [String.length] greater than 1 is drawn at 14.sp.
+ *
+ * @param character Glyph in the center cell.
+ * @param foot Count, Loading, Retry, or an empty string.
+ * @param onFoot Invoked when the foot is clicked. Null leaves the foot unclickable and muted.
+ * @param jumpTop Pointer handler for the top cell.
+ * @param previous Pointer handler for the previous-character cell.
+ * @param next Pointer handler for the next-character cell.
+ * @param jumpBottom Pointer handler for the bottom cell.
+ * @param modifier Applied to the column.
+ */
 @Composable
 private fun StationNavStrip(
     character: String,
@@ -625,6 +768,21 @@ private fun StationNavStrip(
     }
 }
 
+/**
+ * Text under the nav buttons.
+ *
+ * The count is returned from here, not added to the lazy list. [StationDirectory]
+ * puts a status row in the list only while [StationCatalog.Snapshot.stations] is
+ * empty. Once rows exist, the lazy indexes are station indexes, and the scroll
+ * helpers measure content as that count times the row height. A count row would
+ * shift both. An empty snapshot returns an empty string so the list's own
+ * loading text, error row, or "No stations found." line is the only message.
+ *
+ * @param snapshot Directory page currently shown for this country.
+ * @return `stations.size` plus " stations" when the status is complete and the
+ * page is not empty, `Retry` on error, `Loading` while loading or idle, or an
+ * empty string when there are no stations.
+ */
 private fun stationStripFoot(snapshot: StationCatalog.Snapshot): String {
     if (snapshot.stations.isEmpty()) return ""
     return when (snapshot.status) {
@@ -634,6 +792,13 @@ private fun stationStripFoot(snapshot: StationCatalog.Snapshot): String {
     }
 }
 
+/**
+ * One nav cell. [gestures] is applied after the cell's width and the caller's weight.
+ *
+ * @param mark Icon drawn in the cell.
+ * @param modifier Weight and width from [StationNavStrip].
+ * @param gestures Pointer input for this cell.
+ */
 @Composable
 private fun StationNavButton(mark: StationNavMark, modifier: Modifier, gestures: Modifier) {
     Box(
@@ -644,6 +809,24 @@ private fun StationNavButton(mark: StationNavMark, modifier: Modifier, gestures:
     }
 }
 
+/**
+ * Character-arrow gestures. The press steps once immediately. [repeatCharacterHold]
+ * keeps stepping while the pointer stays down, which changes the glyph only.
+ * The list moves on release: [StationCharacterCursor.release] supplies the first
+ * station of the landed key, and [clampedStationScroll] keeps that target inside
+ * the rows that fill the viewport. A cancel, or a release with no index, does
+ * not scroll. The scroll runs on the composition scope and is marked programmatic
+ * until it finishes, so it is not a user scroll. The press clears list-return.
+ *
+ * @receiver Modifier of the arrow cell.
+ * @param presenter Clears list-return when the press begins.
+ * @param cursor Character state the hold steps.
+ * @param listState List scrolled after a committed release.
+ * @param direction Negative steps toward the previous key. Positive steps toward the next key.
+ * @param rowPx Station row height in pixels.
+ * @param viewportPx Visible list height in pixels.
+ * @return The receiver plus this pointer input.
+ */
 @Composable
 private fun Modifier.characterArrow(
     presenter: WebRadioPresenter,
@@ -653,10 +836,12 @@ private fun Modifier.characterArrow(
     rowPx: Int,
     viewportPx: Int,
 ): Modifier {
+    // Composition scope, not the gesture coroutine. Restarting this pointer input does not cancel the release scroll.
     val scope = rememberCoroutineScope()
     return pointerInput(cursor, listState, direction, rowPx, viewportPx) {
         awaitEachGesture {
             awaitFirstDown()
+            // Hold and release. press and repeat change the glyph. The list scrolls only if the pointer goes up.
             presenter.clearListReturn()
             cursor.press(direction)
             val ticks = scope.launch { repeatCharacterHold { cursor.repeat() } }
@@ -668,6 +853,7 @@ private fun Modifier.characterArrow(
                 if (commit) {
                     val index = cursor.release()
                     if (index != null) {
+                        // Clamp the character jump so the target row goes to the top only while the viewport stays filled. A later key stops on that last filled offset.
                         val position = clampedStationScroll(index, cursor.names.size, rowPx, viewportPx)
                         cursor.noteLandedStation(cursor.names.getOrNull(position.index))
                         cursor.programmaticScroll = true
@@ -690,6 +876,24 @@ private fun Modifier.characterArrow(
     }
 }
 
+/**
+ * Top or bottom edge gestures. A press that is already on that edge does not
+ * scroll. Releasing the bottom arrow in that case still calls
+ * [StationCharacterCursor.anchorEnd], so later pages keep the last station on
+ * the bottom edge. A press that can move arms the edge. Cancelling it restores
+ * the previous character. A release scrolls to the top, or to [bottomEdgeScroll]
+ * recomputed from the station count at scroll time. That scroll is programmatic
+ * until it finishes. The press clears list-return.
+ *
+ * @receiver Modifier of the edge cell.
+ * @param presenter Clears list-return when the press begins.
+ * @param cursor Edge and character state.
+ * @param listState List scrolled after a committed release.
+ * @param toEnd True for the bottom edge. False for the top.
+ * @param rowPx Station row height in pixels.
+ * @param viewportPx Visible list height in pixels.
+ * @return The receiver plus this pointer input.
+ */
 @Composable
 private fun Modifier.listEdgeArrow(
     presenter: WebRadioPresenter,
@@ -699,6 +903,7 @@ private fun Modifier.listEdgeArrow(
     rowPx: Int,
     viewportPx: Int,
 ): Modifier {
+    // Composition scope, so the edge scroll is not cancelled by a restart of this pointer input.
     val scope = rememberCoroutineScope()
     return pointerInput(cursor, listState, toEnd, rowPx, viewportPx) {
         awaitEachGesture {
@@ -726,6 +931,7 @@ private fun Modifier.listEdgeArrow(
             cursor.programmaticScroll = true
             scope.launch {
                 try {
+                    // Bottom edge at the moment of the scroll, from the current station count, row height, and viewport.
                     val position = if (toEnd) {
                         bottomEdgeScroll(cursor.names.size, rowPx, viewportPx)
                     } else {
@@ -741,11 +947,26 @@ private fun Modifier.listEdgeArrow(
     }
 }
 
+/**
+ * Name at [LazyListState.firstVisibleItemIndex]. An index past the end uses the last name.
+ *
+ * @param listState Scroll position read during composition.
+ * @param names Station names in list order.
+ * @return That name, or null when [names] is empty.
+ */
 private fun visibleStationName(listState: LazyListState, names: List<String>): String? {
     if (names.isEmpty()) return null
     return names.getOrNull(listState.firstVisibleItemIndex) ?: names.last()
 }
 
+/**
+ * The three [StationListSort] captions. The row that equals [selected] uses [SortSelected].
+ * Choosing a row reports it and does not reorder the directory.
+ *
+ * @param selected Row to highlight.
+ * @param onSelect Called with the tapped option.
+ * @param modifier Position and chrome. The caller aligns the menu to the sort control.
+ */
 @Composable
 private fun StationSortMenu(
     selected: StationListSort,
@@ -781,8 +1002,18 @@ private fun StationSortMenu(
     }
 }
 
+/**
+ * Navigator glyph. [JumpTop] is a bar above an up chevron. [Previous] is one up
+ * chevron. [Next] is one down chevron. [JumpBottom] is a down chevron above a bar.
+ */
 private enum class StationNavMark { JumpTop, Previous, Next, JumpBottom }
 
+/**
+ * Draws [mark] with a 2.dp round stroke in [TextPrimary].
+ *
+ * @param mark Which glyph to draw.
+ * @param modifier Canvas size. Callers pass [StationNavIconSize].
+ */
 @Composable
 private fun StationNavIcon(mark: StationNavMark, modifier: Modifier) {
     Canvas(modifier) {
@@ -792,6 +1023,7 @@ private fun StationNavIcon(mark: StationNavMark, modifier: Modifier) {
         val chevronWidth = 16.dp.toPx()
         val chevronHeight = 8.dp.toPx()
         val gap = 3.dp.toPx()
+        /** One chevron centered on [centerY]. [up] points it toward the top of the canvas. */
         fun chevron(up: Boolean, centerY: Float) {
             val top = centerY - chevronHeight / 2f
             val bottom = centerY + chevronHeight / 2f
@@ -802,6 +1034,7 @@ private fun StationNavIcon(mark: StationNavMark, modifier: Modifier) {
             }
             drawPath(path, TextPrimary, style = stroke)
         }
+        /** Horizontal bar centered on [centerY], the same width as a chevron. */
         fun bar(centerY: Float) {
             drawLine(
                 TextPrimary,
@@ -827,6 +1060,18 @@ private fun StationNavIcon(mark: StationNavMark, modifier: Modifier) {
     }
 }
 
+/**
+ * One directory row: logo, name, secondary line, badge, and playback mark.
+ * A blank [Station.country] is shown as [listCountryName]. The secondary line
+ * and badge come from [stationListSecondary] and [stationListBadge]. A true
+ * [divider] draws a hairline on the bottom edge.
+ *
+ * @param station Directory station for this row.
+ * @param listCountryName Country title of the list, used when the station country is blank.
+ * @param playing True shows [PlaybackIndicator] in the playing state.
+ * @param divider True when this row is not the last station.
+ * @param onClick Invoked when the row is clicked.
+ */
 @Composable
 private fun StationRow(
     station: Station,
@@ -899,6 +1144,7 @@ private fun StationRow(
 @Composable
 private fun StationListLogo(station: Station) {
     val request = StationLogoRequest(station.uuid, station.name, station.faviconUrl, station.homepage)
+    // Keyed by the logo request. A new uuid or URL starts from that request's memory-cache image, or null.
     var image by remember(request) { mutableStateOf(stationListLogos.cached(request)) }
     DisposableEffect(request) {
         val stop = if (stationListLogos.cached(request) != null) {
@@ -931,9 +1177,17 @@ private fun StationListLogo(station: Station) {
     }
 }
 
+/** Height of one [StationRow]. The scroll helpers treat every station row as this tall. */
 private val StationRowHeight = 46.dp
+/** Viewport height assumed by the station-list scroll effects. The list box is also 184.dp. */
 private val StationListViewport = 184.dp
 
+/**
+ * Lazy-list position passed to `scrollToItem`.
+ *
+ * @property index First visible item.
+ * @property offset Pixel offset into that item.
+ */
 internal data class StationListScroll(val index: Int, val offset: Int)
 
 /**
@@ -954,9 +1208,13 @@ internal fun centeredStationScroll(
     val scroll = desired.coerceIn(0, maxScroll)
     return StationListScroll(scroll / rowHeightPx, scroll % rowHeightPx)
 }
+/** Logo cell inside a station row. The fallback letter uses the same cell. */
 private val StationLogoSize = 40.dp
+/** Width reserved for the right-hand tag badge. */
 private val StationBadgeWidth = 88.dp
+/** Fill behind a station-list logo, shown with or without the bitmap. */
 private val LogoFallback = Color(0xFF2A2A2A)
+/** Color of the secondary line under the station name. */
 private val ListSecondary = Color(0xFFD0D0D0)
 
 /**
@@ -981,8 +1239,17 @@ internal fun PlaybackIndicator(
     }
 }
 
+/**
+ * Play triangle for the connecting state. Each 1000 ms cycle holds the animated
+ * value at 1 through 499 ms and at 0 from 500 ms through 999 ms, then restarts.
+ * The triangle is drawn while the value is at least 0.5, and the value starts at 1.
+ *
+ * @param modifier Passed to [PlayTriangle] on the visible half of the cycle.
+ * @param alignStart Passed through to [PlayTriangle].
+ */
 @Composable
 private fun FlashingPlayTriangle(modifier: Modifier, alignStart: Boolean) {
+    // The infinite transition is remembered for this composition and stops when the connecting branch leaves it.
     val transition = rememberInfiniteTransition()
     val shown = transition.animateFloat(
         initialValue = 1f,
@@ -1003,8 +1270,18 @@ private fun FlashingPlayTriangle(modifier: Modifier, alignStart: Boolean) {
     }
 }
 
+/**
+ * Five bars for the playing state. Bar `index` animates from 0.3 to 1 and back
+ * over `380 + index * 110` milliseconds, with a start offset of `index * 160`
+ * milliseconds. [alignStart] places the group on the left edge. Otherwise the
+ * group is centered. The transition stops when this leaves composition.
+ *
+ * @param modifier Canvas size.
+ * @param alignStart True when the bars start at x = 0.
+ */
 @Composable
 private fun EqualizerBars(modifier: Modifier, alignStart: Boolean) {
+    // Remembered with this composition. Five bars share one infinite transition.
     val transition = rememberInfiniteTransition()
     val levels = List(5) { index ->
         transition.animateFloat(
@@ -1031,6 +1308,14 @@ private fun EqualizerBars(modifier: Modifier, alignStart: Boolean) {
     }
 }
 
+/**
+ * Filled play triangle in [TextPrimary]. [alignStart] puts the left edge at 0.
+ * Otherwise the left edge is 30% of the width. The right edge is 48% of the
+ * width past that left edge. The vertices sit at 16%, 50%, and 84% of the height.
+ *
+ * @param modifier Canvas size.
+ * @param alignStart True when the triangle starts at the left edge.
+ */
 @Composable
 private fun PlayTriangle(modifier: Modifier, alignStart: Boolean) {
     Canvas(modifier) {
@@ -1046,6 +1331,13 @@ private fun PlayTriangle(modifier: Modifier, alignStart: Boolean) {
     }
 }
 
+/**
+ * Empty-directory error line: the message, then a Retry action in [Accent].
+ * Used when the station list has no rows. A non-empty error uses the nav-strip foot instead.
+ *
+ * @param message Error text. The caller replaces a null snapshot error.
+ * @param onRetry Invoked by the Retry action.
+ */
 @Composable
 private fun ErrorRow(message: String, onRetry: () -> Unit) {
     Row(
@@ -1072,6 +1364,14 @@ private fun ErrorRow(message: String, onRetry: () -> Unit) {
     }
 }
 
+/**
+ * One online-radio tile. A disabled item keeps its place, uses the disabled
+ * colors, and does not click. An enabled highlighted item draws a 3.dp [Accent]
+ * bar along the bottom. The label is at most two lines.
+ *
+ * @param item Label, icon, enabled flag, and highlight.
+ * @param onClick Invoked when an enabled tile is clicked.
+ */
 @Composable
 private fun BrowseTile(item: MenuItem, onClick: () -> Unit) {
     val enabled = item.enabled
@@ -1122,6 +1422,7 @@ private fun BrowseTile(item: MenuItem, onClick: () -> Unit) {
 /** Country name centered in the existing 42 dp cell. Long names stay on one line. */
 @Composable
 private fun CountryCell(item: MenuItem, onClick: () -> Unit) {
+    // Unkeyed. This cell's focus source; the border uses FocusRing while it is focused.
     val interaction = remember { MutableInteractionSource() }
     val focused = interaction.collectIsFocusedAsState().value
     val border = if (focused) FocusRing else TileBorder
