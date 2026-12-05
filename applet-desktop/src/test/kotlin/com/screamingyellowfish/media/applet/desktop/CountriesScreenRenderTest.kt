@@ -4,14 +4,23 @@
  */
 package com.screamingyellowfish.media.applet.desktop
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.Composable
 import androidx.compose.ui.ImageComposeScene
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import java.awt.image.BufferedImage
 import com.screamingyellowfish.media.applet.desktop.radio.RadioBrowserDirectory
 import com.screamingyellowfish.media.applet.desktop.radio.StationLoader
 import com.screamingyellowfish.media.engine.AppScreen
 import com.screamingyellowfish.media.engine.Engine
 import kotlinx.coroutines.runBlocking
 import org.jetbrains.skia.EncodedImageFormat
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -48,6 +57,7 @@ class CountriesScreenRenderTest {
             "Web Radio menu uses the gold Radio eyebrow",
             containsGold(onlineImage, 200, 28, 320, 50),
         )
+        val menuArrow = returnArrowInkBox(onlineImage)
         presenter.select("countries")
         val menu = presenter.screen as AppScreen.Menu
         assertTrue(menu.items.size > 8)
@@ -56,6 +66,7 @@ class CountriesScreenRenderTest {
         assertEquals(655, topImage.width)
         assertEquals(306, topImage.height)
         assertTrue("Radio eyebrow is gold", containsGold(topImage, 160, 24, 340, 48))
+        assertArrayEquals("countries arrow matches the menu arrow", menuArrow, returnArrowInkBox(topImage))
         assertTrue("search mark is drawn", containsInk(topImage, 108, 30, 158, 70))
         assertTrue("gear mark is drawn", containsInk(topImage, 572, 30, 622, 70))
         assertEquals("gap under the header stays clear", 0x1C1C1C, topImage.getRGB(200, 84) and 0xFFFFFF)
@@ -74,6 +85,59 @@ class CountriesScreenRenderTest {
         val scrolledImage = read(scrolled)
         assertEquals("label does not cross the column gap", 0x1C1C1C, scrolledImage.getRGB(350, 120) and 0xFFFFFF)
         assertTrue("long label reaches the truncation area", containsInk(scrolledImage, 280, 108, 330, 132))
+    }
+
+    /**
+     * The menu, countries, station list, and Now Playing headers draw one return arrow.
+     * The ink box is the shared path. The click cells stay 60 dp on the menu and 74 dp on the other three.
+     */
+    @Test
+    fun returnArrowsUseTheMenuGraphicAndKeepTheirClickCells() {
+        System.setProperty("skiko.renderApi", "SOFTWARE")
+        assertEquals(1.25.dp, MenuReturnArrow.stroke)
+        assertEquals(MenuReturnArrow.stroke, HeaderMetrics.ArrowStroke)
+        assertEquals(14f, MenuReturnArrow.minX)
+        assertEquals(16.5f, MenuReturnArrow.minY)
+        assertEquals(45f, MenuReturnArrow.maxX)
+        assertEquals(29f, MenuReturnArrow.maxY)
+        assertEquals(60.dp, MockBackWidth)
+        assertEquals(74.dp, HeaderMetrics.BackCellWidth)
+        val menu = headerArrowBox {
+            AppletHeader("Web Radio", showBack = true, showSettings = true, onBack = {}, kind = HeaderKind.OnlineMenu)
+        }
+        val countries = headerArrowBox {
+            AppletHeader("Countries", showBack = true, showSettings = true, onBack = {}, kind = HeaderKind.Countries)
+        }
+        val stations = headerArrowBox {
+            AppletHeader("United States", showBack = true, showSettings = true, onBack = {}, kind = HeaderKind.StationList)
+        }
+        val playing = headerArrowBox {
+            NowPlayingHeader {}
+        }
+        assertTrue(menu[4] > 10)
+        assertArrayEquals(menu, countries)
+        assertArrayEquals(menu, stations)
+        assertArrayEquals(menu, playing)
+    }
+
+    /**
+     * Renders one header on the 655×306 surface and returns the return-arrow ink box.
+     *
+     * @param content header to draw at the shared origin.
+     * @return the box from [returnArrowInkBox].
+     */
+    private fun headerArrowBox(content: @Composable () -> Unit): IntArray {
+        val scene = ImageComposeScene(width = 655, height = 306, density = Density(1f)) {
+            Box(Modifier.size(655.dp, 306.dp).background(Color(0xFF1C1C1C))) {
+                content()
+            }
+        }
+        val image = scene.render(System.nanoTime())
+        val data = image.encodeToData(EncodedImageFormat.PNG) ?: error("Skia did not encode the header")
+        val decoded = ImageIO.read(data.bytes.inputStream())
+        image.close()
+        scene.close()
+        return returnArrowInkBox(decoded)
     }
 
     /**
@@ -165,4 +229,58 @@ class CountriesScreenRenderTest {
         }
         return false
     }
+}
+
+/**
+ * Bounding box of bright pixels in the return-arrow area, plus the pixel count.
+ * The scan stays left of the search mark and inside the header band.
+ * Order is min x, min y, max x, max y, count.
+ *
+ * @param image a 655×306 frame.
+ * @return the five values. Count is zero and the other values are -1 when no bright pixel was found.
+ */
+internal fun returnArrowInkBox(image: BufferedImage): IntArray {
+    var minX = Int.MAX_VALUE
+    var minY = Int.MAX_VALUE
+    var maxX = -1
+    var maxY = -1
+    var count = 0
+    for (y in 30 until 70) {
+        for (x in 40 until 95) {
+            val rgb = image.getRGB(x, y) and 0xFFFFFF
+            val red = (rgb shr 16) and 0xFF
+            val green = (rgb shr 8) and 0xFF
+            val blue = rgb and 0xFF
+            if (red > 180 && green > 180 && blue > 180) {
+                count += 1
+                if (x < minX) minX = x
+                if (y < minY) minY = y
+                if (x > maxX) maxX = x
+                if (y > maxY) maxY = y
+            }
+        }
+    }
+    if (count == 0) {
+        return intArrayOf(-1, -1, -1, -1, 0)
+    }
+    return intArrayOf(minX, minY, maxX, maxY, count)
+}
+
+/**
+ * Ink box of the Web Radio menu return arrow, the graphic the other headers share.
+ *
+ * @return the box from [returnArrowInkBox].
+ */
+internal fun menuReturnArrowInkBox(): IntArray {
+    val scene = ImageComposeScene(width = 655, height = 306, density = Density(1f)) {
+        Box(Modifier.size(655.dp, 306.dp).background(Color(0xFF1C1C1C))) {
+            AppletHeader("Web Radio", showBack = true, showSettings = true, onBack = {}, kind = HeaderKind.OnlineMenu)
+        }
+    }
+    val image = scene.render(System.nanoTime())
+    val data = image.encodeToData(EncodedImageFormat.PNG) ?: error("Skia did not encode the menu arrow")
+    val decoded = ImageIO.read(data.bytes.inputStream())
+    image.close()
+    scene.close()
+    return returnArrowInkBox(decoded)
 }

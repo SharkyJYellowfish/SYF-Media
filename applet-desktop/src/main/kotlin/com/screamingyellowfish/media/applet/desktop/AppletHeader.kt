@@ -56,16 +56,18 @@ import androidx.compose.ui.unit.sp
  * Source Select.png return arrow inside the back control (button ink about
  * x=95..149, bottom y=170). Shaft y=143..144 from x=101 to x=139, right bend
  * x=138..142 down to y=159, lower stub y=157..159 from x=121 to x=140.
- * Arrowhead tip near (102, 143) with the upper barb at y=141..142.
- * Those fractions are mapped into the 74×52 back cell. Stroke is about 2 px
- * on a 46 px-tall arrow, mapped to 2 dp.
+ * The drawn return arrow is not that mapping. Country selection, the station
+ * list, Now Playing, and the Web Radio menu all draw [MenuReturnArrow]:
+ * the menu path, a 1.25 dp stroke, and top-start alignment in the cell.
+ * The menu click cell stays 60 dp. The other back cells stay 74 dp.
  *
  * Variants are not one layout.
- * - [HeaderKind.StationList]: Belgium List. Unchanged by the later mockups.
+ * - [HeaderKind.StationList]: Belgium List layout. Its return graphic is [MenuReturnArrow].
  * - [HeaderKind.OnlineMenu]: bordered return arrow, radio mast and Source,
  *   Radio/Online title, gear. Source and the gear have no click.
  * - [HeaderKind.Countries]: back cell, search/list mark, Radio/Countries title,
  *   and a gear with no command. This variant is not used by other screens.
+ *   Its return graphic is [MenuReturnArrow].
  * - [HeaderKind.Titled]: notices. Return arrow and title. The station-playing
  *   screen uses [NowPlayingHeader] and does not use this header.
  *
@@ -75,7 +77,7 @@ import androidx.compose.ui.unit.sp
  * header, mapped to 16 sp.
  */
 internal enum class HeaderKind {
-    /** Station list. Belgium List measurements. Later menu mockups do not change this variant. */
+    /** Station list. Belgium List measurements. The return graphic matches [HeaderKind.OnlineMenu]. */
     StationList,
 
     /** Web Radio menu. The bordered return arrow is the only control. */
@@ -91,8 +93,8 @@ internal enum class HeaderKind {
 /** Border color of the Web Radio menu's return control. */
 private val MockRule = Color(0xFF3A3A3A)
 
-/** Back-cell width for the Web Radio menu, from the 591-wide mapping in the [HeaderKind] notes. */
-private val MockBackWidth = 60.dp
+/** Back-cell width for the Web Radio menu, from the 591-wide mapping in the [HeaderKind] notes. The click target. The arrow graphic is [MenuReturnArrow]. */
+internal val MockBackWidth = 60.dp
 
 /** Source-cell width for the Web Radio menu, from that same mapping. */
 private val MockSourceWidth = 110.dp
@@ -123,7 +125,7 @@ internal object HeaderMetrics {
     /** Y of the bottom rule. It is the last pixel of the band that starts at [OriginY]. */
     val RuleY = 73.dp
 
-    /** Back-cell width for the Belgium List return arrow. */
+    /** Back-cell width for country selection, the station list, and Now Playing. The click target. The arrow graphic is [MenuReturnArrow]. */
     val BackCellWidth = 74.dp
 
     /** Source-cell width mapped from the Belgium List divider span. */
@@ -153,8 +155,32 @@ internal object HeaderMetrics {
     /** Canvas size of [GearMark]. */
     val GearMark = 18.dp
 
-    /** Return-arrow stroke. The Belgium List notes map a 2 px stroke to 2 dp. */
-    val ArrowStroke = 2.dp
+    /** Stroke of [MenuReturnArrow]. Shared by the menu and every other back cell. */
+    val ArrowStroke = MenuReturnArrow.stroke
+}
+
+/**
+ * Return arrow taken from the Web Radio menu.
+ * Tip and head are (18, 16.5), (14, 18), (18, 19.8). The shaft runs
+ * (14, 18), (45, 18), (45, 29), (31, 29). Coordinates are dp from the
+ * top-left of the cell and are not stretched when the cell is wider than the menu.
+ * [minX] through [maxY] are the path bounds tests compare directly.
+ */
+internal object MenuReturnArrow {
+    /** Stroke width. Round cap and join. */
+    val stroke = 1.25.dp
+
+    /** Leftmost path x, in dp. */
+    const val minX = 14f
+
+    /** Topmost path y, in dp. */
+    const val minY = 16.5f
+
+    /** Rightmost path x, in dp. */
+    const val maxX = 45f
+
+    /** Bottommost path y, in dp. */
+    const val maxY = 29f
 }
 
 /** Light ink for the shared header marks and titles. */
@@ -182,6 +208,7 @@ private fun headerText(size: androidx.compose.ui.unit.TextUnit, color: Color) = 
 /**
  * Station-playing header from Web-Station-Playing-Display.png.
  * The grid, Source, and gear are marks. They do not take a click.
+ * The return graphic is [MenuReturnArrow], top-start in the 74 dp [BackCell].
  * The bottom rule is drawn as `0xFFE6E6E6`, separate from [HeaderRule].
  *
  * @param onBack called when the return arrow is clicked.
@@ -328,8 +355,8 @@ internal fun AppletHeader(
 
 /**
  * Countries header on the shared 591×52 band. Back keeps the established
- * 74 dp cell and its pressed state. The search/list mark and the gear are
- * visible only; neither opens a screen.
+ * 74 dp cell and its pressed state. The arrow inside that cell is [MenuReturnArrow].
+ * The search/list mark and the gear are visible only; neither opens a screen.
  *
  * @param onBack called when the return arrow is clicked.
  */
@@ -537,13 +564,24 @@ private fun RadioMast() {
 
 /**
  * Return arrow for the Web Radio menu, in the 60×52 cell.
- * The path coordinates are the dp positions from the menu header notes. The path is not stretched to the cell.
+ * Draws [MenuReturnArrow] at the cell's top-left. The path is not stretched to the cell.
  *
  * @param color arrow ink.
  */
 @Composable
 private fun MockReturnArrow(color: Color) {
-    Canvas(Modifier.size(MockBackWidth, HeaderMetrics.Height)) {
+    MenuReturnArrowGraphic(color, MockBackWidth)
+}
+
+/**
+ * [MenuReturnArrow] in a cell of [width]. The path uses the same dp coordinates in every cell.
+ *
+ * @param color arrow ink.
+ * @param width cell width. The click target is the parent cell, not this canvas.
+ */
+@Composable
+private fun MenuReturnArrowGraphic(color: Color, width: androidx.compose.ui.unit.Dp) {
+    Canvas(Modifier.size(width, HeaderMetrics.Height)) {
         /**
          * Converts a dp point in this cell to canvas pixels.
          *
@@ -553,24 +591,26 @@ private fun MockReturnArrow(color: Color) {
          */
         fun px(x: Float, y: Float) = Offset(x.dp.toPx(), y.dp.toPx())
         val path = Path().apply {
-            moveTo(px(18f, 16.5f).x, px(18f, 16.5f).y)
-            lineTo(px(14f, 18f).x, px(14f, 18f).y)
+            moveTo(px(18f, MenuReturnArrow.minY).x, px(18f, MenuReturnArrow.minY).y)
+            lineTo(px(MenuReturnArrow.minX, 18f).x, px(MenuReturnArrow.minX, 18f).y)
             lineTo(px(18f, 19.8f).x, px(18f, 19.8f).y)
-            moveTo(px(14f, 18f).x, px(14f, 18f).y)
-            lineTo(px(45f, 18f).x, px(45f, 18f).y)
-            lineTo(px(45f, 29f).x, px(45f, 29f).y)
-            lineTo(px(31f, 29f).x, px(31f, 29f).y)
+            moveTo(px(MenuReturnArrow.minX, 18f).x, px(MenuReturnArrow.minX, 18f).y)
+            lineTo(px(MenuReturnArrow.maxX, 18f).x, px(MenuReturnArrow.maxX, 18f).y)
+            lineTo(px(MenuReturnArrow.maxX, MenuReturnArrow.maxY).x, px(MenuReturnArrow.maxX, MenuReturnArrow.maxY).y)
+            lineTo(px(31f, MenuReturnArrow.maxY).x, px(31f, MenuReturnArrow.maxY).y)
         }
         drawPath(
             path,
             color,
-            style = Stroke(width = 1.25.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+            style = Stroke(width = MenuReturnArrow.stroke.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
         )
     }
 }
 
 /**
  * Return cell for the shared headers. The pressed state fills the cell; there is no ripple.
+ * The clickable area is the full [HeaderMetrics.BackCellWidth] by header height.
+ * [MenuReturnArrow] is drawn from the top-left and is not stretched to that width.
  *
  * @param onBack called when the cell is clicked.
  */
@@ -585,9 +625,9 @@ private fun BackCell(onBack: () -> Unit) {
             .fillMaxHeight()
             .background(if (down) Color(0xFF333333) else Color.Transparent)
             .clickable(interactionSource = pressed, indication = null, onClick = onBack),
-        contentAlignment = Alignment.CenterStart,
+        contentAlignment = Alignment.TopStart,
     ) {
-        ReturnArrow(HeaderInk)
+        MenuReturnArrowGraphic(HeaderInk, HeaderMetrics.BackCellWidth)
     }
 }
 
@@ -679,44 +719,6 @@ private fun Divider() {
             .fillMaxHeight()
             .background(HeaderRule),
     )
-}
-
-/**
- * Return arrow for the 74×52 back cell.
- * The path coordinates are the dp positions mapped in the [HeaderKind] notes.
- *
- * @param color arrow ink.
- */
-@Composable
-private fun ReturnArrow(color: Color) {
-    Canvas(Modifier.size(HeaderMetrics.BackCellWidth, HeaderMetrics.Height)) {
-        /**
-         * Converts a dp point in this cell to canvas pixels.
-         *
-         * @param x horizontal dp.
-         * @param y vertical dp.
-         * @return the pixel offset.
-         */
-        fun px(x: Float, y: Float) = Offset(x.dp.toPx(), y.dp.toPx())
-        val path = Path().apply {
-            moveTo(px(18f, 15f).x, px(18f, 15f).y)
-            lineTo(px(10f, 21f).x, px(10f, 21f).y)
-            lineTo(px(18f, 27f).x, px(18f, 27f).y)
-            moveTo(px(10f, 21f).x, px(10f, 21f).y)
-            lineTo(px(58f, 21f).x, px(58f, 21f).y)
-            lineTo(px(58f, 39f).x, px(58f, 39f).y)
-            lineTo(px(34f, 39f).x, px(34f, 39f).y)
-        }
-        drawPath(
-            path,
-            color,
-            style = Stroke(
-                width = HeaderMetrics.ArrowStroke.toPx(),
-                cap = StrokeCap.Round,
-                join = StrokeJoin.Round,
-            ),
-        )
-    }
 }
 
 /**

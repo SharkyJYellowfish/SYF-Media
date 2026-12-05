@@ -24,9 +24,14 @@
  * newest, including after a slow player start. Connection-opening failures of
  * the same selection retry until [PLAYBACK_ATTEMPTS] or [PLAYBACK_RECOVERY_WINDOW_MS].
  * Player initialization is timed, and the recovery window is armed only after
- * [AudioSession.ensureStarted] has returned. A failure of construction or of
- * that start, including a [LinkageError], publishes that the audio player is
- * unavailable for the selection that is still current. It does not arm the
+ * [AudioSession.ensureStarted] has returned. While that first session is missing,
+ * the current selection is [PlaybackStatus.Initializing] and counts down
+ * [PLAYBACK_RECOVERY_WINDOW_MS]. That initialization deadline is its own timer.
+ * It is cancelled when the player becomes ready, the selection changes, or the
+ * owner is released. Opening then arms a separate full recovery window.
+ * A prepared session skips initialization. A failure of construction or of that start, including a
+ * [LinkageError], publishes that the audio player is unavailable for the
+ * selection that is still current. It does not arm the
  * window and does not enter the connection retry loop. Any other [Error] from
  * initialization is not reported as that unavailable player. Mute and volume
  * are remembered on this owner and reapplied to each open; they do not stop
@@ -342,6 +347,16 @@ internal class StationPlayback(
     private var session: AudioSession? = null
 
     /**
+     * True after a session has been stored, until [abandonSession] or [release] clears it.
+     *
+     * [replace] reads this on the caller thread to choose [PlaybackStatus.Initializing]
+     * or [PlaybackStatus.Opening]. The worker writes it. A false value means the next
+     * open still has to construct the player.
+     */
+    @Volatile
+    private var playerPrepared = false
+
+    /**
      * Play that [armAttemptBound] is allowed to stop, or null when no open is in progress.
      *
      * Installed on the worker immediately before [AudioSession.play] and cleared in
@@ -469,6 +484,44 @@ internal class StationPlayback(
      * [nanosLeft] is this value plus [PLAYBACK_RECOVERY_WINDOW_NS] minus a later clock read.
      */
     @Volatile private var windowStart = -1L
+
+    /**
+     * Selection whose initialization countdown is running, or -1 when none is.
+     *
+     * Set when [PlaybackStatus.Initializing] is shown. Cleared when that phase
+     * ends or the selection changes. This is not [windowSelection].
+     */
+    @Volatile private var initSelection = -1L
+
+    /**
+     * [PlaybackClock.nanoTime] when the initialization countdown started, or -1 when none is.
+     *
+     * The displayed length and [pendingInitDeadline] both use [PLAYBACK_RECOVERY_WINDOW_NS].
+     * This is not [windowStart].
+     */
+    @Volatile private var initStart = -1L
+
+    /**
+     * Selection whose initialization deadline already fired, or -1 when none has.
+     *
+     * [start] drops a session that belongs to this token instead of opening it.
+     */
+    @Volatile private var initExpired = -1L
+
+    /**
+     * Next initialization-countdown update, or null when that countdown is clear.
+     *
+     * Cancelled with the initialization clock. It does not fire the recovery deadline.
+     */
+    private var pendingInitTick: RetryTicket? = null
+
+    /**
+     * Initialization deadline, or null when initialization is not being timed.
+     *
+     * Fires [onInitDeadline] after [PLAYBACK_RECOVERY_WINDOW_MS]. It is not [pendingDeadline].
+     * Cancelled when initialization succeeds, the selection is replaced, or the owner is released.
+     */
+    private var pendingInitDeadline: RetryTicket? = null
 
     /**
      * Serializes recovery state: the window, [attemptToken] updates that share it,
@@ -666,9 +719,12 @@ internal class StationPlayback(
      * Returns immediately when [released] is set. Otherwise, under [recoveryLock],
      * cancels a pending retry, clears the recovery window, increments [attemptToken],
      * clears [heardPlaying], stores [station], and increments [newest]. The new
-     * token is the pending request, attempt 1. [PlaybackStatus.Opening] is published,
-     * the countdown and now-playing text are cleared, and [drain] is queued on the
-     * worker. A slow open already on the worker sees the new token and skips itself
+     * token is the pending request, attempt 1. [PlaybackStatus.Initializing] is
+     * published when [playerPrepared] is false, and [PlaybackStatus.Opening]
+     * when a session is already stored. The countdown and now-playing text are
+     * cleared. A selection that still needs a session then starts a fresh
+     * initialization countdown for this token. [drain] is queued on the worker.
+     * A slow open already on the worker sees the new token and skips itself
      * after it next checks [newest].
      *
      * Does not change [muted] or [outputLevel]. Does not validate the URL on this
@@ -693,8 +749,12 @@ internal class StationPlayback(
             selected
         }
         pending.set(Request(token, station, attempt = 1))
-        publish(PlaybackStatus.Opening)
+        val preparing = !playerPrepared
+        publish(if (preparing) PlaybackStatus.Initializing else PlaybackStatus.Opening)
         publishSeconds(token, null)
+        if (preparing) {
+            armInitializingCountdown(token)
+        }
         clearNowPlaying()
         DesktopTrace.event(
             "playback requested",
@@ -821,6 +881,7 @@ internal class StationPlayback(
                     DesktopTrace.event("playback release failed", "error=${ex.javaClass.simpleName}")
                 } finally {
                     session = null
+                    playerPrepared = false
                 }
             }.get(RELEASE_WAIT_SECONDS, TimeUnit.SECONDS)
         } catch (ex: TimeoutException) {
@@ -1031,6 +1092,7 @@ internal class StationPlayback(
     private fun clearWindowLocked() {
         windowSelection = -1L
         windowStart = -1L
+        cancelInitializingCountdownLocked()
         val deadline = pendingDeadline
         pendingDeadline = null
         deadline?.cancel()
@@ -1080,6 +1142,185 @@ internal class StationPlayback(
         val remainder = left % 1_000_000_000L
         val delay = if (remainder == 0L) 1_000L else remainder / 1_000_000L
         return delay.coerceAtLeast(1L)
+    }
+
+    /**
+     * Start a fresh initialization countdown for [selection].
+     *
+     * The length is [PLAYBACK_RECOVERY_WINDOW_NS], rounded by [countdownSeconds].
+     * A tick is scheduled with the same whole-second delay as [armTick], and
+     * [pendingInitDeadline] is armed for [PLAYBACK_RECOVERY_WINDOW_MS].
+     * [windowSelection] is not set. No-op when the owner is released or [newest] has moved.
+     * Each call replaces any initialization deadline already stored.
+     *
+     * @param selection Request token this countdown belongs to.
+     * @throws Exception When [onUi] throws from [publishInitSeconds].
+     */
+    private fun armInitializingCountdown(selection: Long) {
+        val armed = synchronized(recoveryLock) {
+            if (released.get() || newest.get() != selection) {
+                false
+            } else {
+                cancelInitializingCountdownLocked()
+                initExpired = -1L
+                initSelection = selection
+                initStart = clock.nanoTime()
+                true
+            }
+        }
+        if (!armed) {
+            return
+        }
+        publishInitSeconds(selection, countdownSeconds(PLAYBACK_RECOVERY_WINDOW_NS))
+        armInitTick(selection)
+        armInitDeadline(selection)
+    }
+
+    /**
+     * Schedule [onInitDeadline] for [selection] after [PLAYBACK_RECOVERY_WINDOW_MS].
+     *
+     * The timer is [RetryTiming], so it runs while the playback worker is blocked
+     * inside initialization. Cancelling the ticket does not stop a callback that
+     * has already started; that callback re-checks [initSelection].
+     *
+     * @param selection Initialization token passed through to [onInitDeadline].
+     */
+    private fun armInitDeadline(selection: Long) {
+        pendingInitDeadline = retries.schedule(PLAYBACK_RECOVERY_WINDOW_MS) {
+            onInitDeadline(selection)
+        }
+    }
+
+    /**
+     * Close the initialization clock and publish the connection-timeout failure
+     * when [selection] is still initializing.
+     *
+     * Returns without publishing when the owner is released, [newest] has moved,
+     * or this selection's initialization clock is already gone. Does not call
+     * the session and does not queue work on the playback worker. A blocked
+     * [AudioSession.ensureStarted] therefore cannot hold this timeout. The
+     * worker releases a session that finishes after [initExpired] is set.
+     *
+     * @param selection Token the deadline was armed with.
+     * @throws Exception When [onUi] throws from [publish].
+     */
+    private fun onInitDeadline(selection: Long) {
+        val closed = synchronized(recoveryLock) {
+            if (released.get() || newest.get() != selection || initSelection != selection) {
+                false
+            } else {
+                initExpired = selection
+                cancelInitializingCountdownLocked()
+                attemptToken.incrementAndGet()
+                true
+            }
+        }
+        if (!closed) {
+            return
+        }
+        DesktopTrace.event("playback failed", traceFields() + " type=init-deadline")
+        publish(PlaybackStatus.Failed("Playback failed.", connectionTimeout = true), selection)
+    }
+
+    /**
+     * Drop the initialization countdown and its deadline.
+     *
+     * Caller holds [recoveryLock]. Does not change [status], [initExpired], or the recovery window.
+     */
+    private fun cancelInitializingCountdownLocked() {
+        initSelection = -1L
+        initStart = -1L
+        val tick = pendingInitTick
+        pendingInitTick = null
+        tick?.cancel()
+        val deadline = pendingInitDeadline
+        pendingInitDeadline = null
+        deadline?.cancel()
+    }
+
+    /**
+     * Nanoseconds left in [selection]'s initialization countdown, or [Long.MIN_VALUE] when it is not running.
+     *
+     * Uses [PLAYBACK_RECOVERY_WINDOW_NS] and [clock]. Does not read the recovery window.
+     *
+     * @param selection Token compared with [initSelection].
+     * @return Time left in nanoseconds, or [Long.MIN_VALUE] when [selection] has no initialization countdown.
+     */
+    private fun initNanosLeft(selection: Long): Long {
+        if (selection != initSelection || initStart < 0L) {
+            return Long.MIN_VALUE
+        }
+        return initStart + PLAYBACK_RECOVERY_WINDOW_NS - clock.nanoTime()
+    }
+
+    /**
+     * Schedule the next initialization-countdown publish for [selection].
+     *
+     * The delay matches [tickDelayMs]: one second on an exact second, otherwise the remainder.
+     * The task publishes whole seconds left from the same [initStart] as [pendingInitDeadline].
+     * It does not change [status]. A selection that is no longer the initialization
+     * countdown returns without publishing.
+     *
+     * @param selection Selection whose initialization countdown is running.
+     */
+    private fun armInitTick(selection: Long) {
+        val delay = synchronized(recoveryLock) {
+            if (released.get() || newest.get() != selection || initSelection != selection) {
+                null
+            } else {
+                val left = initNanosLeft(selection)
+                if (left <= 0L) {
+                    null
+                } else {
+                    val remainder = left % 1_000_000_000L
+                    val wait = if (remainder == 0L) 1_000L else remainder / 1_000_000L
+                    wait.coerceAtLeast(1L)
+                }
+            }
+        } ?: return
+        pendingInitTick = retries.schedule(delay) {
+            val show = synchronized(recoveryLock) {
+                if (released.get() || newest.get() != selection || initSelection != selection) {
+                    null
+                } else {
+                    val left = initNanosLeft(selection)
+                    if (left <= 0L) 0 else countdownSeconds(left)
+                }
+            } ?: return@schedule
+            if (show <= 0) {
+                publishInitSeconds(selection, null)
+                return@schedule
+            }
+            publishInitSeconds(selection, show)
+            armInitTick(selection)
+        }
+    }
+
+    /**
+     * Publish the initialization countdown for [selection].
+     *
+     * The UI callback writes [secondsRemaining] only while that selection is still
+     * newest, the initialization countdown is still [selection], and the status is
+     * still [PlaybackStatus.Initializing]. A null [seconds] clears the suffix under
+     * those same checks. This does not publish a recovery-window countdown.
+     *
+     * @param selection Selection the seconds belong to.
+     * @param seconds Whole seconds to show, or null to clear the suffix.
+     * @throws Exception When [onUi] throws.
+     */
+    private fun publishInitSeconds(selection: Long, seconds: Int?) {
+        onUi {
+            if (released.get() || selection != newest.get() || initSelection != selection) {
+                return@onUi
+            }
+            if (status !is PlaybackStatus.Initializing) {
+                return@onUi
+            }
+            if (seconds != null && seconds <= 0) {
+                return@onUi
+            }
+            secondsRemaining = seconds
+        }
     }
 
     /**
@@ -1293,11 +1534,15 @@ internal class StationPlayback(
      * closes the window and [finishDeadline] runs. Otherwise [attemptToken] is
      * incremented and that value is the generation passed to [AudioSession.play].
      *
-     * [readySession] runs before the window is armed. Its duration is traced as
-     * `initMs` and is not part of [PLAYBACK_RECOVERY_WINDOW_MS]. If [newest] changed
-     * during init, the open is skipped. [armRecoveryIfNeeded] then starts the window
-     * if needed. The open is skipped again when the window is not this selection
-     * or no time is left. Volume is applied, then [AudioSession.play], then volume
+     * [readySession] runs before the opening window is armed. Its duration is traced as
+     * `initMs`. A missing session publishes [PlaybackStatus.Initializing] and is
+     * bounded by the initialization deadline, which uses [PLAYBACK_RECOVERY_WINDOW_MS]
+     * and is not the opening window. If [newest] changed or that deadline fired,
+     * a session created for this request is released and the selection is not
+     * moved to [PlaybackStatus.Opening]. When the session is ready for this
+     * request, that deadline is cancelled, [PlaybackStatus.Opening] is published,
+     * and [armRecoveryIfNeeded] starts a new full window. The open is skipped again when the window is not this
+     * selection or no time is left. Volume is applied, then [AudioSession.play], then volume
      * and mute again. An [Exception] from that sequence is [failStart]. A throwable
      * that is not an [Exception] also [abandonSession] so the worker can open a
      * later station with a new player.
@@ -1346,20 +1591,41 @@ internal class StationPlayback(
         val initStarted = System.nanoTime()
         val coldStart = session == null
         if (coldStart) {
+            publishInitializing(request.token)
+            if (initSelection != request.token) {
+                armInitializingCountdown(request.token)
+            }
             DesktopTrace.event("playback libvlc init start", traceFields())
         }
         val audio = readySession(request) ?: return
         val initMs = (System.nanoTime() - initStarted) / 1_000_000L
-        val superseded = synchronized(recoveryLock) {
-            request.token != newest.get() || released.get()
+        // The deadline callback takes this same lock. Cancelling it here, before
+        // the lock is released, decides the attempt before that callback can fail it.
+        val keep = synchronized(recoveryLock) {
+            val current = !released.get() &&
+                request.token == newest.get() &&
+                initExpired != request.token
+            if (current && coldStart) {
+                cancelInitializingCountdownLocked()
+            }
+            current
         }
-        if (superseded) {
+        if (!keep) {
+            // This call created the player. Drop it on the worker before another
+            // selection can open, and do not stop it from the timeout thread.
+            if (coldStart && session === audio) {
+                abandonSession()
+            }
             DesktopTrace.event(
                 "playback opening skipped",
                 "reason=replaced initMs=$initMs station=${station.uuid}",
             )
             return
         }
+        if (coldStart) {
+            publishSeconds(request.token, null)
+        }
+        publish(PlaybackStatus.Opening, request.token)
         armRecoveryIfNeeded(request.token)
         val stillOpen = synchronized(recoveryLock) {
             request.token == newest.get() &&
@@ -1474,6 +1740,7 @@ internal class StationPlayback(
     private fun abandonSession() {
         val current = session ?: return
         session = null
+        playerPrepared = false
         try {
             current.release()
         } catch (ex: Throwable) {
@@ -1508,6 +1775,7 @@ internal class StationPlayback(
     private fun readySession(request: Request): AudioSession? {
         val existing = session
         if (existing != null) {
+            playerPrepared = true
             return existing
         }
         val created = try {
@@ -1539,7 +1807,51 @@ internal class StationPlayback(
             throw ex
         }
         session = created
+        playerPrepared = true
         return created
+    }
+
+    /**
+     * Publish [PlaybackStatus.Initializing] for [selection] when that selection is still waiting.
+     *
+     * Returns before [onUi] when the owner is released or [newest] has moved.
+     * The callback checks those again, and also skips the write when the status
+     * is already [PlaybackStatus.Playing] or [PlaybackStatus.Failed], or when
+     * this selection's recovery window is already armed. A queued callback
+     * therefore cannot cover a newer selection, playback, a terminal failure,
+     * or the stream countdown. A countdown already running for this selection
+     * is left in place. [armInitializingCountdown] starts one when this publish
+     * is the first initialization for the token.
+     *
+     * @param selection Request token this phase belongs to.
+     * @throws Exception When [onUi] throws. Not caught here.
+     */
+    private fun publishInitializing(selection: Long) {
+        if (released.get() || selection != newest.get()) {
+            return
+        }
+        onUi {
+            val uuid = synchronized(recoveryLock) {
+                val covered = status is PlaybackStatus.Playing ||
+                    status is PlaybackStatus.Failed ||
+                    (windowSelection == selection && windowStart >= 0L)
+                if (released.get() || selection != newest.get() || covered) {
+                    null
+                } else {
+                    activeUuid
+                }
+            } ?: return@onUi
+            if (released.get() || selection != newest.get()) {
+                return@onUi
+            }
+            if (status is PlaybackStatus.Playing || status is PlaybackStatus.Failed) {
+                return@onUi
+            }
+            status = PlaybackStatus.Initializing
+            stationId = uuid
+            val observers = synchronized(statusObservers) { statusObservers.toList() }
+            observers.forEach { it(PlaybackStatus.Initializing) }
+        }
     }
 
     /**

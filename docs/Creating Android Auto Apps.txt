@@ -22,16 +22,16 @@ Google describes androidx.car.app.category.IOT as allowing users to take relevan
 So, for example, you could write your own Android app whose Android Auto interface contains something conceptually like:
 
 ┌──────────────────────────────┐
-│           My Home                       │
+│           My Home            │
 ├──────────────────────────────┤
-│ Thermostat                              │
-│        72°F                             │
-│                                         │
-│      [  -  ]   [  +  ]                  │
-│                                         │
-│ Garage Door       CLOSED                │
-│                                         │
-│ Outside Lights     OFF                  │
+│ Thermostat                   │
+│        72°F                  │
+│                              │
+│      [  -  ]   [  +  ]       │
+│                              │
+│ Garage Door       CLOSED     │
+│                              │
+│ Outside Lights     OFF       │
 └──────────────────────────────┘
 
 You wouldn't draw that screen pixel-by-pixel. You'd describe it using the available Android Auto templates—`PaneTemplate`, ListTemplate, GridTemplate, actions, rows, toggles where permitted, etc.—and Android Auto would render it. Android Developers
@@ -124,22 +124,22 @@ So the architecture can be quite clean:
                   │
                   ▼
         ┌──────────────────┐
-        │ Android phone app       |
-        │                         │
-        │ Enphase OAuth           │
-        │ API client              │
-        │ data model              │
+        │ Android phone app|
+        │                  │
+        │ Enphase OAuth    │
+        │ API client       │
+        │ data model       │
         └────────┬─────────┘
                     │
           Car App Library
                     │
                     ▼
         ┌──────────────────┐
-        │   Android Auto          │
-        │                         │
-        │  Solar  4.72 kW         │
-        │  Load   2.31 kW         │
-        │  Grid   -2.41 kW        │
+        │   Android Auto   │
+        │                  │
+        │  Solar  4.72 kW  │
+        │  Load   2.31 kW  │
+        │  Grid   -2.41 kW │
         └──────────────────┘
 
 I'd make the ordinary Android phone application the real application, with the Android Auto CarAppService as another presentation layer over the same data model. That keeps all Enphase authentication, token refresh, API access, caching, etc. independent of Android Auto.
@@ -233,13 +233,13 @@ ANDROID AUTO
        47.33 kWh today
 
  ┌────────┐ ┌────────┐ ┌────────┐
- │  247 W    │ │  252 W    │ │  249 W    │
- │ Panel 1   │ │ Panel 2│  │ | Panel 3   │
+ │  247 W │ │  252 W │ │  249 W │
+ │ Panel 1│ │ Panel 2│ │ Panel 3│
  └────────┘ └────────┘ └────────┘
 
  ┌────────┐ ┌────────┐ ┌────────┐
- │  245 W    │ │   91 W    │ │  251 W    │
- │ Panel 4│  │ | PANEL 5   │ │ Panel 6   │
+ │  245 W │ │   91 W │ │  251 W │
+ │ Panel 4│ │ PANEL 5│ │ Panel 6│
  └────────┘ └────────┘ └────────┘
                   ↑
              anomalous
@@ -546,13 +546,13 @@ So you could expose:
 INTERNET RADIO
 
 ┌─────────────┐ ┌─────────────┐
-│      ★          │ │      ♫           │
-│  Favorites       │ │    Genre         │
+│      ★     │ │      ♫      │
+│  Favorites  │ │    Genre    │
 └─────────────┘ └─────────────┘
 
 ┌─────────────┐ ┌─────────────┐
-│      🌐         │ │      ⌕           │
-│   Country        │ │    Search        │
+│      🌐     │ │      ⌕     │
+│   Country   │ │    Search   │
 └─────────────┘ └─────────────┘
 
 Then:
@@ -666,7 +666,7 @@ The root could simply be:
 MY AUDIO
 
 ┌─────────────┐ ┌─────────────┐ ┌─────────────┐
-│ SiriusXM         │ │ Web Radio        │ │ Amazon Music     │
+│ SiriusXM    │ │ Web Radio   │ │ Amazon Music│
 └─────────────┘ └─────────────┘ └─────────────┘
 
 Internally, I'd probably define something conceptually like:

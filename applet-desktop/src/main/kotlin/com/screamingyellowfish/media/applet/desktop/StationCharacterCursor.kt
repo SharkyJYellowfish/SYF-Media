@@ -135,7 +135,7 @@ internal class StationCharacterCursor {
         private set
 
     /**
-     * True after the user has stepped, jumped, scrolled, or the list-return path calls [engage].
+     * True after the user has stepped, jumped, scrolled, or the list-return path calls [engage] once its row is loaded.
      * A pointer press that is not accepted can restore the previous value in [endListPointer].
      */
     var engaged by mutableStateOf(false)

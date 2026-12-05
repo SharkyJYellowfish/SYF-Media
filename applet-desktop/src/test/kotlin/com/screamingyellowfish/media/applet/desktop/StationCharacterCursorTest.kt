@@ -11,6 +11,7 @@ import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.unit.Density
 import com.screamingyellowfish.media.applet.desktop.playback.AudioSession
 import com.screamingyellowfish.media.applet.desktop.playback.AudioSessionListener
+import com.screamingyellowfish.media.applet.desktop.playback.PlaybackStatus
 import com.screamingyellowfish.media.applet.desktop.playback.RetryTicket
 import com.screamingyellowfish.media.applet.desktop.playback.RetryTiming
 import com.screamingyellowfish.media.applet.desktop.playback.StationPlayback
@@ -18,6 +19,7 @@ import com.screamingyellowfish.media.applet.desktop.radio.StationLoader
 import com.screamingyellowfish.media.engine.AppScreen
 import com.screamingyellowfish.media.engine.Engine
 import com.screamingyellowfish.media.engine.Station
+import com.screamingyellowfish.media.engine.StationCatalog
 import com.screamingyellowfish.media.engine.StationDirectory
 import com.screamingyellowfish.media.engine.StationFetchResult
 import kotlinx.coroutines.CancellationException
@@ -484,6 +486,188 @@ class StationCharacterCursorTest {
     }
 
     /**
+     * Now Playing's return arrow uses the same list-return center as List….
+     * The playing row is centered, a later page leaves that center, and playback is not opened again.
+     * Back with nothing playing does not arm that target.
+     */
+    @Test
+    fun nowPlayingBackCentersThePlayingStation() {
+        System.setProperty("skiko.renderApi", "SOFTWARE")
+        val names = (0 until 12).map { index ->
+            when (index) {
+                0 -> "Alpha"
+                4 -> "Quartz"
+                else -> "Station $index"
+            }
+        }
+        val engine = Engine()
+        val stations = names.mapIndexed { index, name -> listedStation("s$index", name) }
+        val work = engine.stationCatalog.start("US") ?: error("US catalog did not start")
+        engine.stationCatalog.applySuccess(work.generation, "US", stations, stations.size, stations.size + 1)
+        val counting = CountingSession()
+        val playing = StationPlayback(sessions = { counting }, onUi = { it.run() })
+        val presenter = listPresenter(engine, playing)
+        presenter.select("countries")
+        presenter.select("country-US")
+        presenter.select("station-s6")
+        playing.awaitIdle()
+        assertTrue(playing.status is PlaybackStatus.Playing)
+        val plays = counting.plays
+        presenter.back()
+        assertTrue(presenter.listReturnPending("US"))
+        assertEquals(6, presenter.listReturnIndex("US", presenter.stationSnapshot.stations))
+        val scene = ImageComposeScene(width = 655, height = 306, density = Density(1f)) {
+            WebRadioApp(presenter)
+        }
+        val list = presenter.stationListState("US")
+        val centered = centeredStationScroll(6, 46, 184, 12 * 46)
+        settle(scene) {
+            list.firstVisibleItemIndex == centered.index && list.firstVisibleItemScrollOffset == centered.offset
+        }
+        assertEquals(centered.index, list.firstVisibleItemIndex)
+        assertEquals(centered.offset, list.firstVisibleItemScrollOffset)
+        assertEquals(plays, counting.plays)
+        engine.stationCatalog.applySuccess(work.generation, "US", listOf(listedStation("digit", "101 Later")), 1, 2)
+        SwingUtilities.invokeAndWait { }
+        settle(scene) { presenter.stationSnapshot.stations.size == 13 }
+        assertEquals(centered.index, list.firstVisibleItemIndex)
+        assertEquals(centered.offset, list.firstVisibleItemScrollOffset)
+        assertEquals(plays, counting.plays)
+        scene.close()
+        playing.release()
+
+        val idleEngine = Engine()
+        val idleWork = idleEngine.stationCatalog.start("US") ?: error("US catalog did not start")
+        idleEngine.stationCatalog.applySuccess(idleWork.generation, "US", stations, stations.size, stations.size + 1)
+        val idlePlayback = StationPlayback(sessions = { IdleSession() }, onUi = { it.run() })
+        val idle = listPresenter(idleEngine, idlePlayback)
+        idle.select("countries")
+        idle.select("country-US")
+        idle.select("station-s6")
+        idlePlayback.awaitIdle()
+        assertFalse(idlePlayback.status is PlaybackStatus.Playing)
+        idle.back()
+        assertTrue(idle.screen is AppScreen.StationList)
+        assertFalse(idle.listReturnPending("US"))
+        idlePlayback.release()
+    }
+
+    /**
+     * Opening the playing station's origin country centers that station with the list-return path.
+     * The first page has a digit that is not at the top, and the list stays there until the playing
+     * station arrives. A later page does not move the centered row. Clearing the return, which is
+     * what a scroll, arrow, or list key does, keeps the next page from recentering. Playback is one play.
+     */
+    @Test
+    fun selectingThePlayingStationsCountryCentersThatStation() {
+        System.setProperty("skiko.renderApi", "SOFTWARE")
+        val engine = Engine()
+        storeCountry(
+            engine,
+            "CA",
+            listOf(listedStation("s6", "Station 6", "US")),
+            complete = true,
+        )
+        val firstPage = listOf("Alpha", "Beta", "101 FM", "Gamma", "Delta", "Echo")
+            .mapIndexed { index, name -> listedStation("p$index", name) }
+        val firstWork = storeCountry(engine, "US", firstPage, complete = false)
+        val counting = CountingSession()
+        val playing = StationPlayback(sessions = { counting }, onUi = { it.run() })
+        val presenter = listPresenter(engine, playing)
+        presenter.select("countries")
+        presenter.select("country-CA")
+        presenter.select("station-s6")
+        playing.awaitIdle()
+        val plays = counting.plays
+        presenter.back()
+        presenter.back()
+        presenter.select("country-US")
+        assertTrue(presenter.listReturnPending("US"))
+        assertEquals(null, presenter.listReturnIndex("US", presenter.stationSnapshot.stations))
+        val scene = ImageComposeScene(width = 655, height = 306, density = Density(1f)) {
+            WebRadioApp(presenter)
+        }
+        val list = presenter.stationListState("US")
+        repeat(3) { scene.render(System.nanoTime()) }
+        assertEquals(0, list.firstVisibleItemIndex)
+        assertEquals(0, list.firstVisibleItemScrollOffset)
+        assertEquals(plays, counting.plays)
+
+        val rest = listOf(
+            listedStation("s6", "Station 6"),
+            listedStation("p6", "Foxtrot"),
+            listedStation("p7", "Golf"),
+            listedStation("p8", "Hotel"),
+            listedStation("p9", "India"),
+            listedStation("p10", "Juliet"),
+        )
+        engine.stationCatalog.applySuccess(firstWork.generation, "US", rest, rest.size, rest.size + 1)
+        SwingUtilities.invokeAndWait { }
+        val centered = centeredStationScroll(6, 46, 184, 12 * 46)
+        settle(scene) {
+            list.firstVisibleItemIndex == centered.index && list.firstVisibleItemScrollOffset == centered.offset
+        }
+        assertEquals(centered.index, list.firstVisibleItemIndex)
+        assertEquals(centered.offset, list.firstVisibleItemScrollOffset)
+        assertEquals(plays, counting.plays)
+        assertTrue(plays > 0)
+
+        presenter.clearListReturn()
+        assertFalse(presenter.listReturnPending("US"))
+        engine.stationCatalog.applySuccess(firstWork.generation, "US", listOf(listedStation("later", "Kilo")), 1, 2)
+        SwingUtilities.invokeAndWait { }
+        settle(scene) { presenter.stationSnapshot.stations.size == 13 }
+        assertEquals(centered.index, list.firstVisibleItemIndex)
+        assertEquals(centered.offset, list.firstVisibleItemScrollOffset)
+        assertEquals(plays, counting.plays)
+        scene.close()
+        playing.release()
+    }
+
+    /**
+     * A different country, a list with nothing playing, and a finished list that lacks the
+     * playing station keep the normal list position. None of them starts playback again.
+     */
+    @Test
+    fun otherCountriesAndAMissingStationKeepTheDefaultListPosition() {
+        val engine = Engine()
+        storeCountry(engine, "CA", listOf(listedStation("s6", "Station 6", "US")), complete = true)
+        storeCountry(engine, "US", listOf(listedStation("other", "Alpha")), complete = true)
+        storeCountry(engine, "FR", listOf(listedStation("fr", "Paris", "FR")), complete = true)
+        val counting = CountingSession()
+        val playing = StationPlayback(sessions = { counting }, onUi = { it.run() })
+        val presenter = listPresenter(engine, playing)
+        presenter.select("countries")
+        presenter.select("country-CA")
+        presenter.select("station-s6")
+        playing.awaitIdle()
+        val plays = counting.plays
+        presenter.back()
+        presenter.back()
+        presenter.select("country-FR")
+        assertFalse(presenter.listReturnPending("FR"))
+        assertFalse(presenter.listReturnPending("US"))
+        assertEquals(plays, counting.plays)
+
+        presenter.back()
+        presenter.select("country-US")
+        assertFalse(presenter.listReturnPending("US"))
+        assertEquals(plays, counting.plays)
+        playing.release()
+
+        val idleEngine = Engine()
+        storeCountry(idleEngine, "US", listOf(listedStation("other", "Alpha")), complete = true)
+        val idleCounting = CountingSession()
+        val idlePlayback = StationPlayback(sessions = { idleCounting }, onUi = { it.run() })
+        val idle = listPresenter(idleEngine, idlePlayback)
+        idle.select("countries")
+        idle.select("country-US")
+        assertFalse(idle.listReturnPending("US"))
+        assertEquals(0, idleCounting.plays)
+        idlePlayback.release()
+    }
+
+    /**
      * Arrow clicks scroll the list and do not start playback or leave the station list.
      * The strip is at (32, 78) and is 64 dp wide. At density 1 the click x is the strip center.
      * Y 95 is the top edge, 129 the previous character, 197 the next character, and 231 the bottom edge.
@@ -827,13 +1011,14 @@ class StationCharacterCursorTest {
  *
  * @param uuid station id.
  * @param name station name.
- * @return the row. Country code is `US`.
+ * @param countryCode origin stored on the station. Defaults to `US`.
+ * @return the row.
  */
-private fun listedStation(uuid: String, name: String): Station {
+private fun listedStation(uuid: String, name: String, countryCode: String = "US"): Station {
     return Station(
         uuid = uuid,
         name = name,
-        countryCode = "US",
+        countryCode = countryCode,
         streamUrl = "http://example.invalid/$uuid",
         originalUrl = "http://example.invalid/$uuid",
         homepage = "",
@@ -841,6 +1026,29 @@ private fun listedStation(uuid: String, name: String): Station {
         codec = "MP3",
         bitrate = 128,
     )
+}
+
+/**
+ * Stores [stations] for [code]. A complete page is shorter than its limit.
+ * An incomplete page keeps the catalog in flight so a later [StationCatalog.applySuccess] can append.
+ *
+ * @param engine catalog owner.
+ * @param code catalog country key.
+ * @param stations rows in this page.
+ * @param complete true when this page finishes the country.
+ * @return the work whose generation later pages must cite.
+ */
+private fun storeCountry(
+    engine: Engine,
+    code: String,
+    stations: List<Station>,
+    complete: Boolean,
+): StationCatalog.Work {
+    val work = engine.stationCatalog.start(code) ?: error("$code catalog did not start")
+    val limit = if (complete) stations.size + 1 else stations.size.coerceAtLeast(1)
+    val raw = if (complete) stations.size else limit
+    engine.stationCatalog.applySuccess(work.generation, code, stations, raw, limit)
+    return work
 }
 
 /** Session that counts [play] calls and reports that generation as playing. */

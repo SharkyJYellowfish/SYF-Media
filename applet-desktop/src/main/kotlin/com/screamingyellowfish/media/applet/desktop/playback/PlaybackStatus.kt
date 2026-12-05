@@ -14,7 +14,7 @@ package com.screamingyellowfish.media.applet.desktop.playback
  * is no longer on screen.
  *
  * [StationPlayback.status] holds one instance. [Idle] is the value at construction.
- * Later publishes replace it with [Opening], [Reconnecting], [Playing], or [Failed].
+ * Later publishes replace it with [Initializing], [Opening], [Reconnecting], [Playing], or [Failed].
  */
 internal sealed class PlaybackStatus {
     /**
@@ -26,11 +26,27 @@ internal sealed class PlaybackStatus {
     data object Idle : PlaybackStatus()
 
     /**
-     * A selection was accepted and has not yet published playing or a terminal failure.
+     * The audio player is being constructed for this selection.
      *
-     * [StationPlayback.replace] publishes this before the worker opens the stream.
-     * A stalled open stays here until a failure callback or the recovery deadline
-     * publishes another phase. Player initialization does not by itself leave this phase.
+     * [StationPlayback] publishes this when no session exists yet, before
+     * [com.screamingyellowfish.media.applet.desktop.playback.AudioSession.ensureStarted]
+     * returns. The recovery window is not armed. The detail screen shows
+     * `Initializing audio player…` and the three-dot indicator. The same `Ns`
+     * countdown shows the time left on the initialization deadline. That deadline
+     * is [com.screamingyellowfish.media.applet.desktop.playback.PLAYBACK_RECOVERY_WINDOW_MS]
+     * and is not the opening recovery window.
+     * A selection that already has a session does not enter this phase.
+     */
+    data object Initializing : PlaybackStatus()
+
+    /**
+     * The stream is opening and the recovery countdown is active.
+     *
+     * Published after a session is ready for the current selection, and again
+     * by [StationPlayback.replace] when a session already exists. A stalled open
+     * stays here until a failure callback or the recovery deadline publishes
+     * another phase. Player construction uses [Initializing] and does not arm
+     * this phase.
      */
     data object Opening : PlaybackStatus()
 

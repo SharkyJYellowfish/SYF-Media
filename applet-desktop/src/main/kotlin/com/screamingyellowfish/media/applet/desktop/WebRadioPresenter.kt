@@ -60,11 +60,15 @@ internal class WebRadioPresenter(
     /** One list scroll position per country code, created on first use. */
     private val stationListStates = mutableMapOf<String, LazyListState>()
 
-    /** Country whose list should center [listReturnUuid]. Empty when no return is pending. */
-    private var listReturnCountry = ""
+    /**
+     * Country whose list should center [listReturnUuid]. Empty when no return is pending.
+     * Set by [showOriginatingList] and by [armPlayingCountryReturn]. The list-return center
+     * takes precedence over the station list's initial digit position while this is set.
+     */
+    private var listReturnCountry by mutableStateOf("")
 
     /** Station the list should center. Empty when no return is pending. */
-    private var listReturnUuid = ""
+    private var listReturnUuid by mutableStateOf("")
 
     /** Nested presses, drags, scrolls, and key navigations. The idle return waits while this is positive. */
     private var listGestureDepth = 0
@@ -101,7 +105,13 @@ internal class WebRadioPresenter(
     /**
      * Navigates to [itemId] and publishes the resulting screen.
      * A station detail that is not already the playing station replaces playback. A missing catalog row is reported as unavailable.
-     * An already-playing selection does not open the stream again. Any pending list-return center is cleared.
+     * An already-playing selection does not open the stream again.
+     * Selecting a country does not start, stop, or replace playback. When the station that is
+     * currently [PlaybackStatus.Playing] has [Station.countryCode] equal to that country, this
+     * arms the same list-return center as [showOriginatingList]. That target takes precedence
+     * over the list's initial digit position until the row is centered, the user navigates,
+     * or [refreshStations] finds the completed directory does not contain the station.
+     * Any previous list-return center is cleared before that decision.
      *
      * @param itemId engine selection id.
      */
@@ -127,6 +137,7 @@ internal class WebRadioPresenter(
                 playback.replace(station)
             }
         }
+        armPlayingCountryReturn()
         maybeLoadStations()
         refreshStations()
         syncListIdle()
@@ -142,12 +153,17 @@ internal class WebRadioPresenter(
 
     /**
      * Engine back navigation. Clears a pending list-return center and reloads the browse root when the engine lands on Source.
+     * When Now Playing returns to the station list of the station that is currently [PlaybackStatus.Playing],
+     * this arms the same list-return center as [showOriginatingList]. That target takes precedence over the
+     * initial digit position. A list with nothing [PlaybackStatus.Playing] keeps its normal position.
+     * Playback is not started, stopped, or replaced.
      */
     fun back() {
         clearListReturn()
         val result = engine.back()
         DesktopTrace.event("navigation back", "success=${result.success}")
         screen = result.screen
+        armPlayingCountryReturn()
         ensureBrowseRoot()
         refreshStations()
         syncListIdle()
@@ -163,6 +179,9 @@ internal class WebRadioPresenter(
     /**
      * The station list that opened the current detail screen. Playback keeps running.
      * When that detail has a station id, the list remembers it so later batches can center that row.
+     * [select] and [back] use the same [listReturnCountry] and [listReturnUuid] when the playing
+     * station's [Station.countryCode] is the list being opened. A user scroll, character arrow,
+     * edge arrow, or list key clears it through [clearListReturn].
      */
     fun showOriginatingList() {
         val detail = screen as? AppScreen.StationDetail
@@ -181,7 +200,9 @@ internal class WebRadioPresenter(
     }
 
     /**
-     * True while List should keep the playing station centered against later batches.
+     * True while the list should keep the remembered station centered against later batches.
+     * The remembered station is the one List… left, or the playing station whose origin country
+     * was just opened. Later pages must not replace that center with the initial digit position.
      *
      * @param countryCode list being drawn.
      * @return true when this country is the remembered return and a station id is stored.
@@ -401,6 +422,8 @@ internal class WebRadioPresenter(
     /**
      * Copies the catalog snapshot for the station-list or station-detail country into [stationSnapshot].
      * Other screens leave the previous snapshot in place.
+     * A station-list return whose directory is [StationCatalog.Status.Complete] and does not contain
+     * [listReturnUuid] is released, so the list can use its normal initial position.
      */
     private fun refreshStations() {
         val list = when (val current = screen) {
@@ -410,7 +433,42 @@ internal class WebRadioPresenter(
         }
         if (list.isNotEmpty()) {
             stationSnapshot = engine.stationCatalog.snapshot(list)
+            releaseUnresolvedListReturn()
         }
+    }
+
+    /**
+     * Arms [listReturnCountry] when the open station list is the origin country of the station
+     * that is currently [PlaybackStatus.Playing]. [select] uses this for a chosen country.
+     * [back] uses it when Now Playing returns to that list. The origin is [Station.countryCode]
+     * from the catalog row, not the station name or the list that last showed it.
+     * Does not start, stop, or replace playback. No-op unless that status, id, and country all match.
+     */
+    private fun armPlayingCountryReturn() {
+        val list = screen as? AppScreen.StationList ?: return
+        if (playback.status !is PlaybackStatus.Playing) return
+        val uuid = playback.stationId
+        if (uuid.isEmpty()) return
+        val station = engine.stationCatalog.station(uuid) ?: return
+        if (station.countryCode.isEmpty() || station.countryCode != list.countryCode) return
+        listReturnCountry = list.countryCode
+        listReturnUuid = uuid
+    }
+
+    /**
+     * Drops a list-return target whose country is already [StationCatalog.Status.Complete]
+     * and whose station id is not among the loaded rows.
+     * A directory that is still loading keeps the target so a later batch can center the row.
+     * No-op when the station is present or the current screen is not that station list.
+     */
+    private fun releaseUnresolvedListReturn() {
+        val list = screen as? AppScreen.StationList ?: return
+        if (!listReturnPending(list.countryCode)) return
+        val snapshot = stationSnapshot
+        if (snapshot.countryCode != list.countryCode) return
+        if (snapshot.status != StationCatalog.Status.Complete) return
+        if (snapshot.stations.any { it.uuid == listReturnUuid }) return
+        clearListReturn()
     }
 }
 

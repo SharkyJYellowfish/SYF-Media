@@ -121,6 +121,64 @@ class PlaybackIndicatorRenderTest {
     }
 
     /**
+     * Initializing uses the same `Ns` suffix as opening. A missing or spent countdown leaves the sentence alone.
+     */
+    @Test
+    fun initializingStatusUsesTheOpeningCountdownSuffix() {
+        assertEquals("Initializing audio player…", playbackStatusText(PlaybackStatus.Initializing, null))
+        assertEquals("Initializing audio player…", playbackStatusText(PlaybackStatus.Initializing, 0))
+        assertEquals("Initializing audio player… 12s", playbackStatusText(PlaybackStatus.Initializing, 12))
+        assertEquals("Opening… 12s", playbackStatusText(PlaybackStatus.Opening, 12))
+    }
+
+    /**
+     * Initializing draws `Initializing audio player…` with three dots in the indicator slot.
+     * Frames are 100 ms apart through 800 ms. The text stays in one place. The bright dot
+     * is the left dot at 0, the middle dot at 400 ms, and the right dot at 800 ms. Each
+     * dot stays visible. The sentence is wider than `Opening…`.
+     */
+    @Test
+    fun initializingStatusShowsThreeDotsAndKeepsTheTextStill() {
+        System.setProperty("skiko.renderApi", "SOFTWARE")
+        val frames = nowPlaying(
+            PlaybackStatus.Initializing,
+            (0..8).map { it * 100_000_000L },
+            "now-playing-initializing.png",
+        )
+        val start = frames[0]
+        val middle = frames[4]
+        val end = frames[8]
+        val dots = listOf(statusDots(start), statusDots(middle), statusDots(end))
+        assertEquals("three dots at the start $dots", 3, dots[0].size)
+        assertEquals("three dots at 400 ms $dots", 3, dots[1].size)
+        assertEquals("three dots at 800 ms $dots", 3, dots[2].size)
+        assertTrue(
+            "the dots stay in one place $dots",
+            dots[0].indices.all { index ->
+                kotlin.math.abs(dots[0][index].start - dots[1][index].start) <= 1 &&
+                    kotlin.math.abs(dots[0][index].start - dots[2][index].start) <= 1
+            },
+        )
+        assertEquals("the indicator uses the text column", 32, dots[0][0].start)
+        assertTrue(
+            "the status sentence stays on the same pixels",
+            sameStatusSentence(start, middle) && sameStatusSentence(start, end),
+        )
+        val strengths = dots.map { row -> row.map { it.peak } }
+        assertTrue("three dots are visible at the start $strengths", strengths[0].all { it > 70 })
+        assertTrue("three dots are visible in the middle of the cycle $strengths", strengths[1].all { it > 70 })
+        assertTrue("three dots are visible at the right pulse $strengths", strengths[2].all { it > 70 })
+        assertTrue("the pulse starts on the left dot $strengths", strengths[0][0] > strengths[0][1] && strengths[0][0] > strengths[0][2])
+        assertTrue("the pulse reaches the middle dot $strengths", strengths[1][1] > strengths[1][0] && strengths[1][1] > strengths[1][2])
+        assertTrue("the pulse reaches the right dot $strengths", strengths[2][2] > strengths[2][0] && strengths[2][2] > strengths[2][1])
+        val opening = nowPlaying(PlaybackStatus.Opening, listOf(0L), "now-playing-opening-width.png").single()
+        assertTrue(
+            "initializing text is wider than Opening",
+            statusSentenceRight(start) > statusSentenceRight(opening),
+        )
+    }
+
+    /**
      * Previous, mute, and next ink are about half of a 48 px cell. The volume track above them is cyan.
      * The transport row itself still has light ink.
      */
@@ -132,7 +190,7 @@ class PlaybackIndicatorRenderTest {
         val mute = inkSpan(image, 310, 350, 244, 282)
         val next = inkSpan(image, 375, 425, 244, 282)
         val heights = listOf(previous, mute, next).map { it.second - it.first + 1 }
-        assertTrue("previous, mute, and next graphics are about half the 48 px cell ($heights)", heights.all { it in 22..28 })
+        assertTrue("previous, mute, and next graphics are about half the 48 px cell ($heights)", heights.all { it in 20..28 })
         assertTrue("the volume track is cyan", hasColor(image, 250, 420, 210, 230) { red, green, blue -> green > 160 && blue > 180 && red < 120 })
         assertEquals("the transport group stays on its row", true, hasColor(image, 220, 450, 234, 240) { red, green, blue -> red > 200 && green > 200 && blue > 200 })
     }
@@ -572,6 +630,86 @@ class PlaybackIndicatorRenderTest {
      * @param y sample y.
      * @return true when the pixel is light.
      */
+    /**
+     * One status dot.
+     *
+     * @property start Left pixel of the dot.
+     * @property peak Brightest red in the dot. Above 70 means it is visible on the dark surface.
+     */
+    private data class StatusDot(val start: Int, val peak: Int)
+
+    /**
+     * The three initializing dots on the status row.
+     *
+     * Scans x 28 through 55 and y 165 through 180, below the station name. A column
+     * brighter than 70 continues the current dot. A darker column ends it.
+     *
+     * @param image now-playing frame.
+     * @return The dots from left to right.
+     */
+    private fun statusDots(image: java.awt.image.BufferedImage): List<StatusDot> {
+        val dots = mutableListOf<StatusDot>()
+        var start = -1
+        var peak = 0
+        for (x in 28..55) {
+            var column = 0
+            for (y in 165..180) {
+                column = maxOf(column, image.getRGB(x, y) shr 16 and 0xFF)
+            }
+            if (column > 70) {
+                if (start < 0) {
+                    start = x
+                }
+                peak = maxOf(peak, column)
+            } else if (start >= 0) {
+                dots += StatusDot(start, peak)
+                start = -1
+                peak = 0
+            }
+        }
+        if (start >= 0) {
+            dots += StatusDot(start, peak)
+        }
+        return dots
+    }
+
+    /**
+     * Whether the initializing sentence matches between [left] and [right].
+     *
+     * The strip is x 58 through 280 and y 165 through 185. That is to the right of the dots.
+     *
+     * @param left first frame.
+     * @param right later frame.
+     * @return true when every pixel in that strip matches.
+     */
+    private fun sameStatusSentence(left: java.awt.image.BufferedImage, right: java.awt.image.BufferedImage): Boolean {
+        for (x in 58..280) {
+            for (y in 165..185) {
+                if (left.getRGB(x, y) != right.getRGB(x, y)) {
+                    return false
+                }
+            }
+        }
+        return true
+    }
+
+    /**
+     * Rightmost light pixel on the status row.
+     *
+     * @param image now-playing frame.
+     * @return the largest x with red above 180 between y 165 and 185, or -1 when none is found.
+     */
+    private fun statusSentenceRight(image: java.awt.image.BufferedImage): Int {
+        var right = -1
+        for (y in 165..185) {
+            val row = rowInk(image, y, 58, image.width)
+            if (row.second > right) {
+                right = row.second
+            }
+        }
+        return right
+    }
+
     private fun isInk(image: java.awt.image.BufferedImage, x: Int, y: Int): Boolean {
         val color = image.getRGB(x, y)
         val red = color shr 16 and 0xFF

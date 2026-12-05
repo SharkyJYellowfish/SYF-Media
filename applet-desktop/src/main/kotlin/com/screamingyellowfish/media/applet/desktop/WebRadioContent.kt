@@ -271,9 +271,12 @@ private fun StationDirectory(screen: AppScreen.StationList, presenter: WebRadioP
     val characterCursor = remember(screen.countryCode) { StationCharacterCursor() }
     val stationNames = snapshot.stations.map { it.name }
     characterCursor.replaceStations(stationNames)
+    // List… and opening the playing station's country share this target. It takes precedence
+    // over the initial digit position below. Engage only once the row is loaded, so a finished
+    // directory that never contains the station can still fall back to that initial position.
+    val returnPending = presenter.listReturnPending(screen.countryCode)
     val returnIndex = presenter.listReturnIndex(screen.countryCode, snapshot.stations)
-    // A pending return from detail engages the cursor, so the initial-letter scroll does not also run.
-    if (presenter.listReturnPending(screen.countryCode)) {
+    if (returnPending && returnIndex != null) {
         characterCursor.engage()
     }
     val visibleName = visibleStationName(listState, stationNames)
@@ -290,10 +293,13 @@ private fun StationDirectory(screen: AppScreen.StationList, presenter: WebRadioP
     }
     val initialAnchor = characterCursor.initialAnchor()
     // Initial scroll. The key is the first station index of the opening jump key, so a later
-    // directory page runs this again when that index changes. It does nothing once the cursor
-    // is engaged, and nothing when that row is already flush with the top. programmaticScroll
-    // is held across the scroll and one frame so the idle collector does not treat it as a user scroll.
-    LaunchedEffect(initialAnchor) {
+    // directory page runs this again when that index changes. A pending list-return target,
+    // including one whose row has not arrived yet, skips this scroll. Releasing that target
+    // runs it again. It also does nothing once the cursor is engaged, and nothing when that
+    // row is already flush with the top. programmaticScroll is held across the scroll and one
+    // frame so the idle collector does not treat it as a user scroll.
+    LaunchedEffect(initialAnchor, returnPending) {
+        if (returnPending) return@LaunchedEffect
         val index = initialAnchor ?: return@LaunchedEffect
         if (characterCursor.engaged) return@LaunchedEffect
         if (listState.firstVisibleItemIndex == index && listState.firstVisibleItemScrollOffset == 0) {
@@ -310,9 +316,11 @@ private fun StationDirectory(screen: AppScreen.StationList, presenter: WebRadioP
     val density = LocalDensity.current
     val rowPx = with(density) { StationRowHeight.roundToPx() }
     val viewportPx = with(density) { StationListViewport.roundToPx() }
-    // List-return centering. returnIndex is the station being held, once that row has loaded.
+    // List-return centering, shared by List… and by opening the playing station's country.
+    // returnIndex is the station being held, once that row has loaded.
     // The loaded count is a key so a later page can place that station in the viewport center
-    // again. A user gesture clears the return, which makes returnIndex null and stops this.
+    // again and does not return the list to its initial digit position. A user gesture clears
+    // the return, which makes returnIndex null and stops this.
     // centeredStationScroll stops at the station rows; there is no trailing spacer.
     LaunchedEffect(returnIndex, stationNames.size, rowPx, viewportPx) {
         val index = returnIndex ?: return@LaunchedEffect

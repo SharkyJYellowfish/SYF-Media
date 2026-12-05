@@ -6,6 +6,12 @@
  */
 package com.screamingyellowfish.media.applet.desktop
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.border
@@ -56,6 +62,8 @@ import androidx.compose.ui.unit.sp
 import com.screamingyellowfish.media.applet.desktop.playback.PlaybackStatus
 import com.screamingyellowfish.media.engine.AppScreen
 import javax.swing.SwingUtilities
+import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -206,6 +214,7 @@ internal fun StationPlayingContent(
                     .then(if (status is PlaybackStatus.Failed && status.connectionTimeout) Modifier.height(IntrinsicSize.Min) else Modifier),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                val initializing = status is PlaybackStatus.Initializing
                 val connecting = status is PlaybackStatus.Opening || status is PlaybackStatus.Reconnecting
                 val timedOut = status is PlaybackStatus.Failed && status.connectionTimeout
                 if (timedOut) {
@@ -226,6 +235,8 @@ internal fun StationPlayingContent(
                             modifier = Modifier.padding(end = 8.dp).size(18.dp, 14.dp),
                         )
                     }
+                } else if (initializing) {
+                    InitializingDots(Modifier.size(18.dp, 14.dp))
                 } else {
                     PlaybackIndicator(
                         playing = status is PlaybackStatus.Playing,
@@ -437,15 +448,18 @@ private fun logoKind(bytes: ByteArray): String {
 
 /**
  * Status sentence under the title. Playing and failures return their own text
- * with no countdown. Opening and reconnecting append `Ns` when [secondsRemaining] is positive.
+ * with no countdown. Initializing, opening, and reconnecting append `Ns` when
+ * [secondsRemaining] is positive. The suffix is omitted when the countdown is
+ * null or not positive, including after initialization ends.
  *
  * @param status Current playback phase.
  * @param secondsRemaining Remaining seconds, or null when the countdown is hidden.
  * @return The single status line.
  */
-private fun playbackStatusText(status: PlaybackStatus, secondsRemaining: Int?): String {
+internal fun playbackStatusText(status: PlaybackStatus, secondsRemaining: Int?): String {
     val label = when (status) {
         PlaybackStatus.Idle, PlaybackStatus.Opening -> "Opening…"
+        PlaybackStatus.Initializing -> "Initializing audio player…"
         PlaybackStatus.Reconnecting -> "Reconnecting…"
         PlaybackStatus.Playing -> return "Playing"
         is PlaybackStatus.Failed -> return status.reason
@@ -455,6 +469,66 @@ private fun playbackStatusText(status: PlaybackStatus, secondsRemaining: Int?): 
         return label
     }
     return "$label ${seconds}s"
+}
+
+/**
+ * Three dots in the status-indicator slot while the player is initializing.
+ *
+ * The dots stay at fixed positions: 2.5 dp wide, 2 dp apart, centered vertically
+ * in the 18×14 slot. Only opacity changes. A 1200 ms linear cycle moves one
+ * bright pulse from the left dot to the right dot. Each dot stays at least
+ * 0.28 opacity between pulses. The [rememberInfiniteTransition] is discarded
+ * when this composable leaves the tree, which is when initialization ends or
+ * the now-playing screen leaves composition.
+ *
+ * @param modifier The 18×14 indicator slot.
+ */
+@Composable
+private fun InitializingDots(modifier: Modifier) {
+    val transition = rememberInfiniteTransition()
+    val travel = transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1_200, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+    )
+    Canvas(modifier) {
+        val diameter = 2.5.dp.toPx()
+        val gap = 2.dp.toPx()
+        var x = 0f
+        val y = (size.height - diameter) / 2f
+        repeat(3) { index ->
+            drawCircle(
+                color = PlayingInk.copy(alpha = initializingDotOpacity(travel.value, index)),
+                radius = diameter / 2f,
+                center = Offset(x + diameter / 2f, y + diameter / 2f),
+            )
+            x += diameter + gap
+        }
+    }
+}
+
+/**
+ * Opacity of dot [index] at [travel] through the 1200 ms cycle.
+ *
+ * [travel] is 0 at the left dot and approaches 1 as the pulse passes the right
+ * dot. The bright lobe is a cosine that reaches 0 at a quarter cycle away from
+ * that dot. The result stays between 0.28 and 1.
+ *
+ * @param travel Cycle position from 0 inclusive to 1 exclusive.
+ * @param index Dot index, 0, 1, or 2 from left to right.
+ * @return Opacity for that dot.
+ */
+private fun initializingDotOpacity(travel: Float, index: Int): Float {
+    val center = index / 3f
+    var distance = abs(travel - center)
+    if (distance > 0.5f) {
+        distance = 1f - distance
+    }
+    val lobe = cos(distance * 2.0 * PI).coerceAtLeast(0.0)
+    return 0.28f + 0.72f * lobe.toFloat()
 }
 
 /** Small WEB outline beside the artwork. Not clickable. */

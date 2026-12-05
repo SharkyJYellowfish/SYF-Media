@@ -9,6 +9,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.PointerButton
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import com.screamingyellowfish.media.applet.desktop.playback.AudioSession
 import com.screamingyellowfish.media.applet.desktop.playback.AudioSessionListener
 import com.screamingyellowfish.media.applet.desktop.playback.RetryTicket
@@ -22,6 +23,7 @@ import com.screamingyellowfish.media.engine.StationDirectory
 import com.screamingyellowfish.media.engine.StationFetchResult
 import kotlinx.coroutines.runBlocking
 import org.jetbrains.skia.EncodedImageFormat
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -132,6 +134,13 @@ class StationListRenderTest {
         val rendered = ImageIO.read(file.toFile())
         assertEquals(655, rendered.width)
         assertEquals(306, rendered.height)
+        assertArrayEquals(
+            "station-list arrow matches the menu arrow",
+            menuReturnArrowInkBox(),
+            returnArrowInkBox(rendered),
+        )
+        assertEquals(74.dp, HeaderMetrics.BackCellWidth)
+        assertEquals(60.dp, MockBackWidth)
         assertEquals("header rule stays put", 0x4A4A4A, color(rendered, 200, 73))
         assertEquals("gap under the header is clear", 0x1C1C1C, color(rendered, 200, 75))
         assertEquals("loaded logo fills its cell", 0x3DDCFF, color(rendered, 120, 99))
