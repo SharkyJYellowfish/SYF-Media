@@ -187,6 +187,50 @@ class StationLogoTest {
     }
 
     /**
+     * A transient 403 keeps the favicon budget at five calls, then the homepage runs.
+     *
+     * The stepper returns between attempts. The delay is [com.screamingyellowfish.media.applet.desktop.radio.NetworkRetry.delayMs]
+     * of the attempt that failed. The homepage is not requested until those five favicon calls finish.
+     *
+     * @throws AssertionError When the favicon is fetched more or less than five times, or the homepage runs early.
+     */
+    @Test
+    fun listLogoRetriesAForbiddenFaviconFiveTimesBeforeTheHomepage() {
+        val calls = mutableListOf<String>()
+        val cache = memoryCache()
+        val request = StationLogoRequest("station", "Station", "http://example.invalid/icon", "http://example.invalid/home")
+        val cursor = ListLogoCursor()
+        var guard = 0
+        var done = false
+        while (!done) {
+            val step = stepListLogoNetwork(cursor, request, { url, _ ->
+                calls += url.substringAfterLast('/')
+                if (url.endsWith("/icon")) {
+                    LogoFetch(403, "", ByteArray(0), url, true, "")
+                } else {
+                    LogoFetch(200, "image/png", onePixelPng(), url, false, "")
+                }
+            }, cache, { false }, "station")
+            when (step) {
+                is ListLogoStep.Retry -> assertEquals(
+                    com.screamingyellowfish.media.applet.desktop.radio.NetworkRetry.delayMs(step.nextAttempt - 1),
+                    step.delayMs,
+                )
+                is ListLogoStep.Done -> {
+                    done = true
+                    assertEquals("site-icon", step.logo?.source)
+                }
+                ListLogoStep.Continue -> Unit
+            }
+            guard++
+            if (guard > 12) {
+                throw AssertionError("logo step did not finish")
+            }
+        }
+        assertEquals(listOf("icon", "icon", "icon", "icon", "icon", "home"), calls)
+    }
+
+    /**
      * Skipped unless the environment variable `SYF_LIVE_LOGO` is `1`.
      * Resolves four Radio Browser station ids through [httpFetch] and a temporary [FileLogoCache].
      * The movies id must resolve to null. The other three must decode to a bitmap
@@ -559,6 +603,8 @@ private fun icoWrapping(png: ByteArray): ByteArray {
  * @param cancelled Passed through to [httpFetch].
  * @return The fetch result.
  */
+private fun memoryCache(): LogoCache = MemoryLogoCache()
+
 private fun liveFetch(url: String, cancelled: () -> Boolean): LogoFetch {
     return httpFetch(url, cancelled, null)
 }

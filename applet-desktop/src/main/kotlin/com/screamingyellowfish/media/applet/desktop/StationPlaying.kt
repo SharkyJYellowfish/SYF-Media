@@ -411,19 +411,19 @@ private fun TrackCover(
  * @param source Trace label such as directory, catalog, or track. Not a URL.
  * @return The bitmap, or null when Skia rejects the bytes.
  */
-internal fun decodeStationLogo(bytes: ByteArray, source: String = "directory"): ImageBitmap? {
+internal fun decodeStationLogo(bytes: ByteArray, source: String = "directory", trace: Boolean = true): ImageBitmap? {
     val payload = embeddedPng(bytes) ?: bytes
     val image = try {
         org.jetbrains.skia.Image.makeFromEncoded(payload)?.toComposeImageBitmap()
     } catch (ex: Exception) {
         null
     }
-    if (image == null) {
+    if (trace && image == null) {
         DesktopTrace.event(
             "playback logo",
             "result=decode source=$source kind=${logoKind(payload)} bytes=${payload.size}",
         )
-    } else {
+    } else if (trace) {
         DesktopTrace.event("playback logo", "result=displayed source=$source bytes=${payload.size}")
     }
     return image

@@ -1,0 +1,487 @@
+/**
+ * Visit-scoped station-list logo queue. The executor only receives the tasks the loader
+ * has dispatched, so a test can see the concurrency cap without sleeping or using the network.
+ */
+package com.screamingyellowfish.media.applet.desktop
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.concurrent.Executor
+
+/**
+ * Background logo retrieval for every station loaded in the open country.
+ *
+ * Each test uses a queueing executor and a fake resolver. Nothing is fetched from the network.
+ */
+class StationListLogoSchedulerTest {
+    /**
+     * Opening a visit resolves stations that have no composed row, and a second page adds only the new ones.
+     *
+     * Six stations are synced with room for four fetches. The executor therefore holds four tasks.
+     * After those four run, the two that were waiting run as well. A later snapshot that repeats the
+     * six and appends two more queues only the appended pair.
+     *
+     * @throws AssertionError When an offscreen station is skipped, a page is fetched twice, or the cap is ignored.
+     */
+    @Test
+    fun offscreenStationsAndLaterPagesAreQueuedWithoutScrolling() {
+        val queued = mutableListOf<Runnable>()
+        val loader = loader(queued, maxInFlight = 4)
+        val first = stations("a", "b", "c", "d", "e", "f")
+        loader.syncVisit("US", first)
+        assertEquals(4, queued.size)
+        assertEquals(0, loader.resolveCount(first[4]))
+        assertEquals(0, loader.resolveCount(first[5]))
+        drain(queued)
+        first.forEach { assertEquals(it.uuid, loader.cached(it)) }
+        val more = first + stations("g", "h")
+        loader.syncVisit("US", more)
+        assertEquals(2, queued.size)
+        drain(queued)
+        assertEquals(1, loader.resolveCount(first[0]))
+        assertEquals(1, loader.resolveCount(more[6]))
+        assertEquals("h", loader.cached(more[7]))
+    }
+
+    /**
+     * At most four fetches are submitted, and a visible row is the next one started.
+     *
+     * Eight stations are synced with the production cap. Only four tasks are on the executor.
+     * With one slot, three background stations leave two waiting, and subscribing the last of
+     * those three makes it the task that follows the one already submitted.
+     *
+     * @throws AssertionError When more than four tasks are submitted or the visible station stays behind.
+     */
+    @Test
+    fun fourRequestsRunAndAVisibleRowOvertakesPendingBackgroundWork() {
+        val queued = mutableListOf<Runnable>()
+        val capped = loader(queued, maxInFlight = STATION_LIST_LOGO_REQUESTS)
+        val many = stations("a", "b", "c", "d", "e", "f", "g", "h")
+        capped.syncVisit("US", many)
+        assertEquals(STATION_LIST_LOGO_REQUESTS, queued.size)
+        assertEquals(0, capped.resolveCount(many[4]))
+
+        val ordered = mutableListOf<String>()
+        val next = mutableListOf<Runnable>()
+        val oneSlot = StationListLogoLoader(
+            resolve = { request, _, _ ->
+                ordered += request.uuid
+                ResolvedLogo(request.uuid.toByteArray(), "directory")
+            },
+            decode = { bytes, _ -> String(bytes) },
+            executor = Executor { next += it },
+            onUi = { it.run() },
+            maxInFlight = 1,
+        )
+        val waiting = stations("a", "b", "c")
+        oneSlot.syncVisit("US", waiting)
+        assertEquals(1, next.size)
+        oneSlot.load(waiting[2]) { }
+        next.removeAt(0).run()
+        assertEquals(listOf("a"), ordered)
+        assertEquals(1, next.size)
+        assertEquals(0, oneSlot.resolveCount(waiting[1]))
+        next.removeAt(0).run()
+        assertEquals(listOf("a", "c"), ordered)
+    }
+
+    /**
+     * A visible subscription joins the background job for the same favicon and homepage.
+     *
+     * The visit queues the station and does not start a second fetch when the row subscribes.
+     * Running that one task delivers the image to the row. Unsubscribing first still leaves
+     * the decoded image cached.
+     *
+     * @throws AssertionError When two fetches start, the row misses the image, or disposal drops the result.
+     */
+    @Test
+    fun visibleAndBackgroundRequestsShareOneLoadAndDisposalDoesNotCancelIt() {
+        val queued = mutableListOf<Runnable>()
+        val loader = loader(queued, maxInFlight = 1)
+        val station = logo("station", "http://example.invalid/a")
+        val seen = mutableListOf<String?>()
+        loader.syncVisit("US", listOf(station))
+        val stop = loader.load(station) { seen += it }
+        assertEquals(1, queued.size)
+        assertEquals(1, loader.resolveCount(station))
+        stop()
+        queued.removeAt(0).run()
+        assertTrue(seen.isEmpty())
+        assertEquals("station", loader.cached(station))
+        loader.load(station) { seen += it }
+        assertTrue(queued.isEmpty())
+        assertEquals(listOf<String?>("station"), seen)
+        assertEquals(1, loader.resolveCount(station))
+    }
+
+    /**
+     * The row that subscribed before the fetch finished receives the decoded image.
+     *
+     * The listener is recorded while the only task is still queued. Running it is what updates the row.
+     *
+     * @throws AssertionError When the listener is skipped or a second fetch is queued.
+     */
+    @Test
+    fun aCompletedLogoUpdatesTheSubscribedRow() {
+        val queued = mutableListOf<Runnable>()
+        val loader = loader(queued, maxInFlight = 1)
+        val station = logo("station", "http://example.invalid/a")
+        var shown: String? = null
+        loader.syncVisit("US", listOf(station))
+        loader.load(station) { shown = it }
+        assertNull(shown)
+        queued.removeAt(0).run()
+        assertEquals("station", shown)
+        assertEquals(1, loader.resolveCount(station))
+    }
+
+    /**
+     * Repeating a snapshot does not fetch again, and a failure waits for the next visit.
+     *
+     * The first sync submits the station. A second sync while it is queued adds nothing.
+     * After the resolver returns null, another sync in the same visit adds nothing.
+     * Ending the visit and syncing the same station queues one more attempt.
+     *
+     * @throws AssertionError When a snapshot or a failure starts another fetch before the visit ends.
+     */
+    @Test
+    fun repeatedSnapshotsDoNotRetryAndTheNextVisitCan() {
+        val queued = mutableListOf<Runnable>()
+        var fail = true
+        val loader = StationListLogoLoader(
+            resolve = { _, _, _ ->
+                if (fail) null else ResolvedLogo("ok".toByteArray(), "directory")
+            },
+            decode = { bytes, _ -> String(bytes) },
+            executor = Executor { queued += it },
+            onUi = { it.run() },
+            maxInFlight = 4,
+        )
+        val station = logo("station", "http://example.invalid/missing")
+        val page = listOf(station)
+        loader.syncVisit("US", page)
+        loader.syncVisit("US", page)
+        assertEquals(1, queued.size)
+        queued.removeAt(0).run()
+        assertEquals(1, loader.resolveCount(station))
+        assertNull(loader.cached(station))
+        loader.syncVisit("US", page)
+        assertTrue(queued.isEmpty())
+        assertEquals(1, loader.resolveCount(station))
+        loader.endVisit()
+        fail = false
+        loader.syncVisit("US", page)
+        assertEquals(1, queued.size)
+        queued.removeAt(0).run()
+        assertEquals(2, loader.resolveCount(station))
+        assertEquals("ok", loader.cached(station))
+    }
+
+    /**
+     * Changing country drops stations that have not started, and the started ones can still cache.
+     *
+     * One slot is busy with the first US station, so the second US station is only waiting.
+     * Syncing France removes that waiting station. The US task then caches its own image and
+     * the next task is the French station. A listener on the French station does not observe the US image.
+     *
+     * @throws AssertionError When the waiting US station starts, or the French listener receives the US image.
+     */
+    @Test
+    fun leavingTheCountryDropsPendingWorkAndKeepsTheActiveFetch() {
+        val queued = mutableListOf<Runnable>()
+        val started = mutableListOf<String>()
+        val loader = StationListLogoLoader(
+            resolve = { request, _, _ ->
+                started += request.uuid
+                ResolvedLogo(request.uuid.toByteArray(), "directory")
+            },
+            decode = { bytes, _ -> String(bytes) },
+            executor = Executor { queued += it },
+            onUi = { it.run() },
+            maxInFlight = 1,
+        )
+        val us = stations("us-a", "us-b")
+        val france = logo("fr-a", "http://example.invalid/fr")
+        val seen = mutableListOf<String?>()
+        loader.syncVisit("US", us)
+        loader.syncVisit("FR", listOf(france))
+        loader.load(france) { seen += it }
+        assertEquals(0, loader.resolveCount(us[1]))
+        queued.removeAt(0).run()
+        assertEquals(listOf("us-a"), started)
+        assertTrue(seen.isEmpty())
+        assertEquals("us-a", loader.cached(us[0]))
+        queued.removeAt(0).run()
+        assertEquals(listOf("us-a", "fr-a"), started)
+        assertEquals(listOf<String?>("fr-a"), seen)
+    }
+
+    /**
+     * A memory-cache hit does not resolve, and evicting the bitmap does not queue that station again.
+     *
+     * The loader keeps one decoded image. A stored bitmap is returned without decoding.
+     * Fetching a second station evicts the first fetched bitmap. Syncing those two again
+     * leaves the executor empty.
+     *
+     * @throws AssertionError When a cached or previously successful station is fetched again.
+     */
+    @Test
+    fun cacheHitsAndEvictionDoNotRefetch() {
+        val queued = mutableListOf<Runnable>()
+        var decodes = 0
+        val loader = StationListLogoLoader(
+            resolve = { request, _, _ -> ResolvedLogo(request.uuid.toByteArray(), "directory") },
+            decode = { bytes, _ ->
+                decodes++
+                String(bytes)
+            },
+            executor = Executor { queued += it },
+            onUi = { it.run() },
+            maxEntries = 1,
+            maxInFlight = 1,
+        )
+        val cached = logo("cached", "http://example.invalid/cached")
+        loader.store(cached, "ready")
+        loader.syncVisit("US", listOf(cached))
+        assertTrue(queued.isEmpty())
+        assertEquals(0, decodes)
+        val first = logo("first", "http://example.invalid/first")
+        val second = logo("second", "http://example.invalid/second")
+        loader.syncVisit("US", listOf(first, second))
+        queued.removeAt(0).run()
+        queued.removeAt(0).run()
+        assertNull(loader.cached(first))
+        assertEquals("second", loader.cached(second))
+        assertEquals(1, loader.resolveCount(first))
+        loader.syncVisit("US", listOf(first, second))
+        assertTrue(queued.isEmpty())
+        assertEquals(1, loader.resolveCount(first))
+        assertEquals(1, loader.resolveCount(second))
+        assertEquals(2, decodes)
+    }
+
+    /**
+     * A changed favicon is a different logo, and the previous waiting job is not started.
+     *
+     * One unrelated station holds the only slot. The station is then synced with a new favicon
+     * before that slot opens. The next task uses the new favicon.
+     *
+     * @throws AssertionError When the old favicon is fetched or the new one is not.
+     */
+    @Test
+    fun aChangedFaviconReplacesAWaitingLogo() {
+        val queued = mutableListOf<Runnable>()
+        val fetched = mutableListOf<String>()
+        val loader = StationListLogoLoader(
+            resolve = { request, _, _ ->
+                fetched += request.faviconUrl
+                ResolvedLogo(request.uuid.toByteArray(), "directory")
+            },
+            decode = { bytes, _ -> String(bytes) },
+            executor = Executor { queued += it },
+            onUi = { it.run() },
+            maxInFlight = 1,
+        )
+        val blocker = logo("blocker", "http://example.invalid/blocker")
+        val original = logo("station", "http://example.invalid/old")
+        val changed = logo("station", "http://example.invalid/new")
+        loader.syncVisit("US", listOf(blocker, original))
+        loader.syncVisit("US", listOf(blocker, changed))
+        queued.removeAt(0).run()
+        queued.removeAt(0).run()
+        assertEquals(
+            listOf("http://example.invalid/blocker", "http://example.invalid/new"),
+            fetched,
+        )
+        assertEquals(0, loader.resolveCount(original))
+        assertEquals(1, loader.resolveCount(changed))
+    }
+
+    /**
+     * One network slot is given to the next station before a failed station's second attempt.
+     *
+     * The failed station is eligible again only after its delay. Firing the callback early
+     * leaves it waiting. A visible subscription is dispatched before a background station
+     * that was already queued. Four blocked attempts keep a fifth from starting.
+     *
+     * @throws AssertionError When the retry runs early, the visible station waits, or a fifth attempt starts.
+     */
+    @Test
+    fun aRetryYieldsTheSlotAndAVisibleRequestRunsAheadOfBackgroundWork() {
+        val queued = mutableListOf<Runnable>()
+        var now = 0L
+        val timers = mutableListOf<() -> Unit>()
+        val attempts = mutableListOf<String>()
+        val loader = StationListLogoLoader(
+            resolve = { _, _, _ -> null },
+            decode = { bytes, _ -> String(bytes) },
+            executor = Executor { queued += it },
+            onUi = { it.run() },
+            maxInFlight = 1,
+            networkStep = { cursor, request, _, _, _ ->
+                attempts += request.uuid
+                if (request.uuid == "a" && cursor.attempt < 4) {
+                    val index = cursor.attempt
+                    cursor.attempt = index + 1
+                    ListLogoStep.Retry(if (index == 0) 150L else 400L, index + 1, "directory")
+                } else {
+                    ListLogoStep.Done(ResolvedLogo(request.uuid.toByteArray(), "directory"))
+                }
+            },
+            nowMs = { now },
+            scheduleRetry = { _, task ->
+                timers += task
+                val cancel: () -> Unit = { }
+                cancel
+            },
+        )
+        val background = logo("b", "http://example.invalid/b")
+        val failed = logo("a", "http://example.invalid/a")
+        loader.syncVisit("US", listOf(failed, background))
+        assertEquals(1, queued.size)
+        queued.removeAt(0).run()
+        assertEquals(listOf("a"), attempts)
+        assertEquals(1, queued.size)
+        queued.removeAt(0).run()
+        assertEquals(listOf("a", "b"), attempts)
+        assertEquals("b", loader.cached(background))
+        timers.last().invoke()
+        assertTrue(queued.isEmpty())
+        val visible = logo("c", "http://example.invalid/c")
+        loader.load(visible) { }
+        assertEquals(1, queued.size)
+        queued.removeAt(0).run()
+        assertEquals(listOf("a", "b", "c"), attempts)
+        now = 150L
+        timers.last().invoke()
+        assertEquals(1, queued.size)
+        queued.removeAt(0).run()
+        assertEquals(listOf("a", "b", "c", "a"), attempts)
+    }
+
+    /**
+     * A disk hit is decoded while the only network slot is inside an attempt.
+     *
+     * The cached station does not call the network step. A miss falls through to one
+     * network attempt and delivers once.
+     *
+     * @throws AssertionError When the disk hit waits, or the miss is fetched or delivered twice.
+     */
+    @Test
+    fun anEvictedImageLoadsFromDiskWhileNetworkWorkIsBlocked() {
+        val network = mutableListOf<Runnable>()
+        val loader = StationListLogoLoader(
+            resolve = { _, _, _ -> null },
+            decode = { bytes, _ -> String(bytes) },
+            executor = Executor { network += it },
+            onUi = { it.run() },
+            maxInFlight = 1,
+            diskRead = { request -> if (request.uuid == "kept") "cached-bytes".toByteArray() else null },
+            diskExecutor = Executor { it.run() },
+            networkStep = { _, request, _, _, _ ->
+                ListLogoStep.Done(ResolvedLogo(request.uuid.toByteArray(), "directory"))
+            },
+        )
+        loader.syncVisit("US", listOf(logo("slow", "http://example.invalid/slow")))
+        assertEquals(1, network.size)
+        var shown: String? = null
+        loader.load(logo("kept", "http://example.invalid/kept")) { shown = it }
+        assertEquals("cached-bytes", shown)
+        assertEquals(0, loader.resolveCount(logo("kept", "http://example.invalid/kept")))
+        val seen = mutableListOf<String?>()
+        loader.load(logo("miss", "http://example.invalid/miss")) { seen += it }
+        assertTrue(seen.isEmpty())
+        network.removeAt(0).run()
+        assertEquals(1, network.size)
+        network.removeAt(0).run()
+        assertEquals(listOf<String?>("miss"), seen)
+        assertEquals(1, loader.resolveCount(logo("miss", "http://example.invalid/miss")))
+    }
+
+    /**
+     * Scheduler lines include the queue counts and do not include an address.
+     *
+     * @throws AssertionError When the visit line is missing or the captured text contains an HTTP address.
+     */
+    @Test
+    fun schedulerDiagnosticsOmitAddresses() {
+        val loader = StationListLogoLoader(
+            resolve = { request, _, _ -> ResolvedLogo(request.uuid.toByteArray(), "directory") },
+            decode = { bytes, _ -> String(bytes) },
+            executor = Executor { it.run() },
+            onUi = { it.run() },
+            maxInFlight = 1,
+        )
+        val previous = System.err
+        val captured = java.io.ByteArrayOutputStream()
+        System.setErr(java.io.PrintStream(captured))
+        try {
+            loader.syncVisit("US", listOf(logo("station", "http://example.invalid/secret")))
+            loader.endVisit()
+        } finally {
+            System.setErr(previous)
+        }
+        val text = captured.toString(Charsets.UTF_8)
+        assertTrue(text.contains("visit start"))
+        assertTrue(text.contains("active="))
+        assertTrue(text.contains("visit end"))
+        assertTrue(text.contains("reason=left-list"))
+        assertTrue(!text.contains("http://") && !text.contains("https://"))
+    }
+
+    /**
+     * Loader whose executor appends to [queued] and whose resolver returns the station uuid.
+     *
+     * @param queued tasks the executor has accepted and the test has not run.
+     * @param maxInFlight how many of those tasks may be accepted at once.
+     * @return the loader under test.
+     */
+    private fun loader(queued: MutableList<Runnable>, maxInFlight: Int): StationListLogoLoader<String> {
+        return StationListLogoLoader(
+            resolve = { request, _, _ -> ResolvedLogo(request.uuid.toByteArray(), "directory") },
+            decode = { bytes, _ -> String(bytes) },
+            executor = Executor { queued += it },
+            onUi = { it.run() },
+            maxInFlight = maxInFlight,
+        )
+    }
+
+    /**
+     * Run every task currently queued, including tasks a completion submits.
+     *
+     * @param queued executor queue. Emptied by this method.
+     */
+    private fun drain(queued: MutableList<Runnable>) {
+        var guard = 0
+        while (queued.isNotEmpty()) {
+            queued.removeAt(0).run()
+            guard++
+            if (guard > 20) {
+                throw AssertionError("logo queue did not drain")
+            }
+        }
+    }
+
+    /**
+     * One request per uuid, each with its own favicon.
+     *
+     * @param uuids station ids, in list order.
+     * @return the requests.
+     */
+    private fun stations(vararg uuids: String): List<StationLogoRequest> {
+        return uuids.map { logo(it, "http://example.invalid/$it") }
+    }
+
+    /**
+     * A logo request with an empty homepage.
+     *
+     * @param uuid station id.
+     * @param favicon favicon address. Included in the logo identity.
+     * @return the request.
+     */
+    private fun logo(uuid: String, favicon: String): StationLogoRequest {
+        return StationLogoRequest(uuid, uuid, favicon, "")
+    }
+}

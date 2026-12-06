@@ -7,10 +7,19 @@ namespace SyfMedia.DesktopHost;
 
 /// <summary>
 /// Host tracing entry point. Each event is written to Engine Diagnostics, a
-/// session log under local AppData, and OutputDebugStringW. Kotlin stderr is
+/// session log under local AppData, and the attached debugger. Kotlin stderr is
 /// the applet's only sink; this host forwards those lines to the same three
-/// destinations so Visual Studio sees them while debugging this process.
+/// destinations.
 /// </summary>
+/// <remarks>
+/// Visual Studio's managed debugger, which is what this WPF host uses unless
+/// native debugging is turned on, displays <see cref="Debugger.Log"/>. It does
+/// not display <c>OutputDebugStringW</c>. <see cref="DeliverToDebugger"/> follows
+/// <see cref="DefaultTraceListener"/>: <see cref="Debugger.Log"/> when a managed
+/// logger is listening, and <c>OutputDebugStringW</c> otherwise. One line is sent
+/// to one of those sinks, in Debug and Release. The call does not wait on the
+/// diagnostics pane.
+/// </remarks>
 internal static class HostTrace
 {
     public static readonly string SessionId = Guid.NewGuid().ToString("N")[..8];
@@ -131,24 +140,55 @@ internal static class HostTrace
             }
         }
 
-        ready?.Invoke(line);
         if (outputDebugString)
         {
-            OutputDebugString(line);
+            DeliverToDebugger(line);
         }
+
+        ready?.Invoke(line);
 
         if (overflow)
         {
             const string notice = "diagnostics backlog overflow dropped=1";
+            DeliverToDebugger(notice);
             ready?.Invoke(notice);
-            OutputDebugString(notice);
         }
 
         if (logFailed)
         {
             const string notice = "diagnostics session log write failed";
+            DeliverToDebugger(notice);
             ready?.Invoke(notice);
-            OutputDebugString(notice);
+        }
+    }
+
+    /// <summary>
+    /// Sends <paramref name="line"/> to the debugger sink that will display it.
+    /// </summary>
+    /// <param name="line">The same text written to the session log, without a trailing newline.</param>
+    /// <remarks>
+    /// <see cref="Debugger.IsLogging"/> is true while Visual Studio's managed debugger
+    /// is accepting program output. <see cref="Debugger.Log"/> is what that window shows.
+    /// <c>OutputDebugStringW</c> is used only when no managed logger is listening, so a
+    /// mixed debugger does not print the line twice. A newline is added here and is not
+    /// part of the logged or pane text. Exceptions are ignored so a debugger failure
+    /// cannot drop the session log or the pane.
+    /// </remarks>
+    private static void DeliverToDebugger(string line)
+    {
+        try
+        {
+            var text = line + "\r\n";
+            if (Debugger.IsLogging())
+            {
+                Debugger.Log(0, null, text);
+                return;
+            }
+
+            OutputDebugString(text);
+        }
+        catch (Exception)
+        {
         }
     }
 
@@ -193,11 +233,13 @@ internal static class HostTrace
         {
             AutoFlush = true,
         };
-        writer.WriteLine(Format("host", "session log " + LogPath));
+        var opened = Format("host", "session log " + LogPath);
+        writer.WriteLine(opened);
         writer.Flush();
+        DeliverToDebugger(opened);
         return writer;
     }
 
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    [DllImport("kernel32.dll", EntryPoint = "OutputDebugStringW", CharSet = CharSet.Unicode, ExactSpelling = true)]
     private static extern void OutputDebugString(string lpOutputString);
 }

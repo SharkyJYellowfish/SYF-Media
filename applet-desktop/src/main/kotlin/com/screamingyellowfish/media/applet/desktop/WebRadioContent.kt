@@ -1148,7 +1148,11 @@ private fun StationRow(
     }
 }
 
-/** Same 40 dp cell whether the logo is cached, still loading, or missing. */
+/**
+ * Same 40 dp cell whether the logo is cached, still loading, or missing.
+ * Subscribes this row to a logo the open list may already be fetching.
+ * Disposal removes only this listener. The list visit, not this row, decides which stations are queued.
+ */
 @Composable
 private fun StationListLogo(station: Station) {
     val request = StationLogoRequest(station.uuid, station.name, station.faviconUrl, station.homepage)
