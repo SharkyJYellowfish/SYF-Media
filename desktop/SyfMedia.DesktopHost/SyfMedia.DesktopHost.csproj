@@ -7,6 +7,28 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
     <RootNamespace>SyfMedia.DesktopHost</RootNamespace>
+    <!--
+      Kotlin sources are not inputs of this project. Visual Studio would
+      otherwise skip MSBuild after a Kotlin-only edit and never reach the
+      Gradle project. Gradle still performs its own incremental checks.
+    -->
+    <DisableFastUpToDateCheck>true</DisableFastUpToDateCheck>
   </PropertyGroup>
+
+  <!--
+    ReferenceOutputAssembly is false so the applet distribution is not a
+    compiler reference. SkipGetTargetFrameworkProperties keeps this non-SDK
+    project off the multi-targeting reference path. The solution build sets
+    BuildProjectReferences to false and builds the dependency itself, so
+    Gradle runs once. A direct build of this csproj builds the reference.
+  -->
+  <ItemGroup>
+    <ProjectReference Include="..\SyfMedia.Kotlin.msbuildproj">
+      <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
+      <SkipGetTargetFrameworkProperties>true</SkipGetTargetFrameworkProperties>
+      <GlobalPropertiesToRemove>TargetFramework</GlobalPropertiesToRemove>
+      <Private>false</Private>
+    </ProjectReference>
+  </ItemGroup>
 
 </Project>
