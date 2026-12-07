@@ -75,6 +75,18 @@ In Visual Studio, use **Tools > Options > Projects and Solutions > Build And Run
 
 These are user options. The repository does not change them.
 
+## Diagnostics during logo retrieval
+
+The session log under `%LOCALAPPDATA%\ScreamingYellowFish\SYF-Media\logs` keeps every accepted diagnostic line. The Engine Diagnostics list does not. It is a virtualized list bound to one collection and keeps the newest 10,000 rows. When the pane falls behind, it keeps at most 2,000 lines waiting, drops the oldest of those, and shows the omission count above the list. The session log still has the omitted lines.
+
+A visible list applies at most 100 rows per pass, or fewer if that pass exceeds about 4 ms, and waits about 50 ms before the next pass. A hidden list applies at most 500 rows on the same 4 ms budget and waits about 250 ms. One pass is scheduled at a time, below input priority. Opening the tab continues in those visible chunks. It does not copy the whole backlog in one step. The list follows the end only when the user is already there and has not selected rows. Ctrl+C copies the selected rows in the order they were accepted. A selected row that ages out of the 10,000 is not kept.
+
+Debugger output is a separate queue of 256 lines. A full queue skips debugger copies only, records that skip in the session log, and does not block the stderr reader. Closing the window waits up to one second for the debugger queue to finish.
+
+## Profiling
+
+Set `SYF_PROFILE=1` and an optional `SYF_PROFILE_LABEL` before launching. The host and the applet then write JSON Lines summaries under the same logs directory, about every five seconds. Those summaries are not copied into the diagnostics list. Unset `SYF_PROFILE` to turn this off. The procedure, the cache paths, and the comparison script are in [profile-baseline.md](profile-baseline.md).
+
 ## Launch the host
 
 From a terminal:
@@ -88,4 +100,4 @@ From Visual Studio 2022, open:
 
 `desktop\SyfMedia.DesktopHost.sln`
 
-Start Engine, then Ping. Stop Engine closes the engine stdin and waits for the process to exit. Closing the window does the same. Request, response, and diagnostic output stay in the three read-only boxes.
+Start Engine, then Ping. Stop Engine closes the engine stdin and waits for the process to exit. Closing the window does the same. Request and response stay in their read-only boxes. Diagnostics is a virtualized list.

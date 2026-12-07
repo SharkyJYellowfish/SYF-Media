@@ -8,7 +8,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /**
  * Background logo retrieval for every station loaded in the open country.
@@ -446,6 +449,220 @@ class StationListLogoSchedulerTest {
             onUi = { it.run() },
             maxInFlight = maxInFlight,
         )
+    }
+
+    /**
+     * Stations with no row subscribed finish without posting UI work.
+     *
+     * Five stations are synced and every queued task runs. The UI callback list stays empty,
+     * and each decoded value is still cached.
+     *
+     * @throws AssertionError When a listener-less completion posts UI work or drops the cache.
+     */
+    @Test
+    fun backgroundCompletionsWithNoListenersDoNotPostUi() {
+        val queued = mutableListOf<Runnable>()
+        val posted = mutableListOf<Runnable>()
+        val loader = StationListLogoLoader(
+            resolve = { request, _, _ -> ResolvedLogo(request.uuid.toByteArray(), "directory") },
+            decode = { bytes, _ -> String(bytes) },
+            executor = Executor { queued += it },
+            onUi = { posted += it },
+            maxInFlight = 4,
+        )
+        val page = stations("a", "b", "c", "d", "e")
+        loader.syncVisit("US", page)
+        drain(queued)
+        assertTrue(posted.isEmpty())
+        page.forEach { assertEquals(it.uuid, loader.cached(it)) }
+    }
+
+    /**
+     * A burst of row completions posts one UI callback, and a removed listener is skipped.
+     *
+     * Ten subscribed stations finish while the UI callback is only recorded. One callback
+     * is waiting. Removing the first two listeners takes them out of that pending set.
+     * The callback then delivers the eight that remain, and does not post another turn.
+     *
+     * @throws AssertionError When each completion posts its own callback, or a removed listener runs.
+     */
+    @Test
+    fun aCompletionBurstPostsOneUiPumpAndSkipsARemovedListener() {
+        val queued = mutableListOf<Runnable>()
+        val posted = mutableListOf<Runnable>()
+        val loader = StationListLogoLoader(
+            resolve = { request, _, _ -> ResolvedLogo(request.uuid.toByteArray(), "directory") },
+            decode = { bytes, _ -> String(bytes) },
+            executor = Executor { queued += it },
+            onUi = { posted += it },
+            maxInFlight = 10,
+        )
+        val page = stations("a", "b", "c", "d", "e", "f", "g", "h", "i", "j")
+        loader.syncVisit("US", page)
+        val seen = linkedMapOf<String, String?>()
+        val stops = page.map { station ->
+            loader.load(station) { seen[station.uuid] = it }
+        }
+        drain(queued)
+        assertEquals(1, posted.size)
+        stops[0]()
+        stops[1]()
+        posted.removeAt(0).run()
+        assertNull(seen["a"])
+        assertNull(seen["b"])
+        listOf("c", "d", "e", "f", "g", "h", "i", "j").forEach { assertEquals(it, seen[it]) }
+        assertTrue(posted.isEmpty())
+    }
+
+    /**
+     * [StationListLogoLoader.clear] drops a UI callback that has not run.
+     *
+     * The station finishes and one callback is waiting. Clear invalidates it.
+     * Running that callback does not deliver the image, and it does not leave
+     * another callback queued.
+     *
+     * @throws AssertionError When the cleared callback updates the row or posts again.
+     */
+    @Test
+    fun clearDropsAQueuedUiDelivery() {
+        val queued = mutableListOf<Runnable>()
+        val posted = mutableListOf<Runnable>()
+        val loader = StationListLogoLoader(
+            resolve = { request, _, _ -> ResolvedLogo(request.uuid.toByteArray(), "directory") },
+            decode = { bytes, _ -> String(bytes) },
+            executor = Executor { queued += it },
+            onUi = { posted += it },
+            maxInFlight = 1,
+        )
+        val station = logo("station", "http://example.invalid/a")
+        val seen = mutableListOf<String?>()
+        loader.syncVisit("US", listOf(station))
+        loader.load(station) { seen += it }
+        queued.removeAt(0).run()
+        assertEquals(1, posted.size)
+        loader.clear()
+        posted.removeAt(0).run()
+        assertTrue(seen.isEmpty())
+        assertTrue(posted.isEmpty())
+        assertNull(loader.cached(station))
+    }
+
+    /**
+     * A memory-cache read does not wait for a fetch that is blocked inside the resolver.
+     *
+     * The fetch thread counts down once it is inside resolve, then waits until this test
+     * has read the cache. The two-second wait is only the failure bound if that read
+     * never returns. The successful path does not use it as a timer.
+     *
+     * @throws AssertionError When the cache read fails to run while the fetch is blocked.
+     */
+    @Test
+    fun cachedDoesNotWaitBehindAnInFlightFetch() {
+        val inResolve = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val pool = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "logo-lock-test").apply { isDaemon = true }
+        }
+        try {
+            val loader = StationListLogoLoader(
+                resolve = { _, _, _ ->
+                    inResolve.countDown()
+                    if (!release.await(2, TimeUnit.SECONDS)) {
+                        throw IllegalStateException("cached() did not return while a fetch was running")
+                    }
+                    ResolvedLogo("slow".toByteArray(), "directory")
+                },
+                decode = { bytes, _ -> String(bytes) },
+                executor = pool,
+                onUi = { it.run() },
+                maxInFlight = 1,
+            )
+            loader.syncVisit("US", listOf(logo("slow", "http://example.invalid/slow")))
+            assertTrue(inResolve.await(2, TimeUnit.SECONDS))
+            assertNull(loader.cached(logo("other", "http://example.invalid/other")))
+            release.countDown()
+        } finally {
+            release.countDown()
+            pool.shutdown()
+        }
+    }
+
+    /**
+     * Forty live rows all receive their bitmap, including after the decoded cache has evicted earlier ones.
+     *
+     * The UI callback is recorded and not run until every fetch has finished. One callback is
+     * waiting. The loader keeps a single decoded entry, so the first station is no longer cached.
+     * Running the callbacks eight at a time still delivers every station's own result.
+     *
+     * @throws AssertionError When a subscription is dropped, or a cached eviction withholds its result.
+     */
+    @Test
+    fun everyLiveSubscriptionReceivesItsResultAfterCacheEviction() {
+        val queued = mutableListOf<Runnable>()
+        val posted = mutableListOf<Runnable>()
+        val loader = StationListLogoLoader(
+            resolve = { request, _, _ -> ResolvedLogo(request.uuid.toByteArray(), "directory") },
+            decode = { bytes, _ -> String(bytes) },
+            executor = Executor { queued += it },
+            onUi = { posted += it },
+            maxEntries = 1,
+            maxInFlight = 40,
+        )
+        val page = stations(*Array(40) { "s$it" })
+        loader.syncVisit("US", page)
+        val seen = linkedMapOf<String, String?>()
+        page.forEach { station -> loader.load(station) { seen[station.uuid] = it } }
+        var guard = 0
+        while (queued.isNotEmpty()) {
+            queued.removeAt(0).run()
+            if (++guard > 80) {
+                throw AssertionError("logo queue did not drain")
+            }
+        }
+        assertEquals(1, posted.size)
+        assertNull(loader.cached(page[0]))
+        posted.removeAt(0).run()
+        assertEquals(8, seen.size)
+        assertEquals(1, posted.size)
+        while (posted.isNotEmpty()) {
+            posted.removeAt(0).run()
+            if (++guard > 120) {
+                throw AssertionError("ui pump did not finish")
+            }
+        }
+        page.forEach { assertEquals(it.uuid, seen[it.uuid]) }
+    }
+
+    /**
+     * A newer result replaces only the subscription it belongs to, and removal drops only that one.
+     *
+     * Two listeners are offered. The first is offered again with a different image. Taking the
+     * pending results returns the replacement and the untouched second listener, in the original order.
+     * Removing the second listener before a later take leaves the first in place.
+     *
+     * @throws AssertionError When the old image survives, the other listener changes, or removal drops both.
+     */
+    @Test
+    fun aSupersededLogoResultReplacesOnlyThatSubscription() {
+        val notices = LogoUiNotices<String, String>()
+        val first = { _: String? -> }
+        val second = { _: String? -> }
+        notices.offer(first, "job-a", "old")
+        notices.offer(second, "job-b", "kept")
+        notices.offer(first, "job-a2", "new")
+        val taken = notices.take(8)
+        assertEquals(2, taken.size)
+        assertEquals("new", taken[0].image)
+        assertEquals("job-a2", taken[0].token)
+        assertEquals("kept", taken[1].image)
+        assertEquals("job-b", taken[1].token)
+        notices.offer(first, "job-a3", "again")
+        notices.offer(second, "job-b2", "other")
+        notices.remove(second)
+        val remaining = notices.take(8)
+        assertEquals(1, remaining.size)
+        assertEquals("again", remaining[0].image)
+        assertTrue(notices.isEmpty())
     }
 
     /**

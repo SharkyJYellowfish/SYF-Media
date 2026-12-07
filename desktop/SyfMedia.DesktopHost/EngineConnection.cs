@@ -40,14 +40,19 @@ internal sealed class EngineConnection
     /// <summary>Cancelled by <see cref="ShutdownAsync"/>. Linked into startup and send waits.</summary>
     private readonly CancellationTokenSource _cancellation = new();
 
-    /// <summary>Diagnostics lines retained until the first <see cref="DiagnosticLogged"/> subscriber. Capped at 400, oldest dropped.</summary>
-    private readonly List<string> _diagnosticBacklog = new();
+    /// <summary>Guards <see cref="_diagnosticSink"/> and the lines retained until that sink is attached.</summary>
+    private readonly object _paneGate = new();
 
     /// <summary>
-    /// Current <see cref="DiagnosticLogged"/> subscribers. Null until the first add.
+    /// Pane enqueue. Invoked on the stderr reader, outside this lock, and must return without rendering.
     /// </summary>
-    /// <remarks>Read and replaced only under the <see cref="_diagnosticBacklog"/> lock. Replay itself runs outside that lock.</remarks>
-    private Action<string>? _diagnosticLogged;
+    private Action<string>? _diagnosticSink;
+
+    /// <summary>Lines that arrived before <see cref="AttachDiagnosticSink"/>. Capped at <see cref="DiagnosticPane.MaxPending"/>.</summary>
+    private readonly Queue<string> _earlyDiagnostics = new();
+
+    /// <summary>Early lines dropped before the sink existed. Handed to the pane once, not logged again.</summary>
+    private int _earlyOmitted;
 
     /// <summary>Current JVM session. Null before start, after stop, and after an unexpected exit has been published.</summary>
     private EngineSession? _session;
@@ -107,40 +112,39 @@ internal sealed class EngineConnection
     public event Action? Changed;
 
     /// <summary>
-    /// Diagnostics lines. The first subscription receives and clears the retained backlog, oldest first.
+    /// Hands the pane its enqueue method. Lines already waiting are passed through that method
+    /// and are not applied to a control here.
     /// </summary>
-    /// <remarks>Removal does not restore lines already replayed. The backlog lock is held only around the handler list.</remarks>
-    public event Action<string>? DiagnosticLogged
+    /// <param name="sink">Accepts one line and returns. The connection does not call it under <see cref="_paneGate"/>.</param>
+    /// <remarks>
+    /// A second attach replaces the sink. The session log is written before a line reaches this method.
+    /// </remarks>
+    internal void AttachDiagnosticSink(DiagnosticPane pane)
     {
-        add
+        List<string> replay;
+        int omitted;
+        lock (_paneGate)
         {
-            string[] replay;
-            lock (_diagnosticBacklog)
-            {
-                _diagnosticLogged += value;
-                replay = _diagnosticBacklog.ToArray();
-                _diagnosticBacklog.Clear();
-            }
-
-            // Replay outside the lock. The subscriber may log or touch the UI.
-
-            if (value is null)
-            {
-                return;
-            }
-
-            foreach (var line in replay)
-            {
-                value(line);
-            }
+            _diagnosticSink = pane.Accept;
+            replay = _earlyDiagnostics.ToList();
+            _earlyDiagnostics.Clear();
+            omitted = _earlyOmitted;
+            _earlyOmitted = 0;
         }
 
-        remove
+        pane.NoteEarlierOmissions(omitted);
+        foreach (var line in replay)
         {
-            lock (_diagnosticBacklog)
-            {
-                _diagnosticLogged -= value;
-            }
+            pane.Accept(line);
+        }
+    }
+
+    /// <summary>Stops pane delivery. Later lines stay in the session log and are not enqueued.</summary>
+    internal void DetachDiagnosticSink()
+    {
+        lock (_paneGate)
+        {
+            _diagnosticSink = null;
         }
     }
 
@@ -416,35 +420,43 @@ internal sealed class EngineConnection
     /// </remarks>
     public async Task ShutdownAsync()
     {
-        _shutdown = true;
-        // Same generation bump as StopAsync, plus the token that cancels send and startup waits.
-        Interlocked.Increment(ref _generation);
-        _progress?.Seal();
-        CancelStartupWait();
-        Notify();
-        CancelSurfaceOpening();
-        _cancellation.Cancel();
-        var session = _session;
-        _session = null;
-        _startTask = null;
-        _surfaceTask = null;
-        ChildHandle = IntPtr.Zero;
-        if (session is null)
-        {
-            return;
-        }
-
         try
         {
-            await session.StopAsync("host window closing");
-        }
-        catch (Exception ex)
-        {
-            HostTrace.Event("host", "stop on close failed", ex);
+            _shutdown = true;
+            // Same generation bump as StopAsync, plus the token that cancels send and startup waits.
+            Interlocked.Increment(ref _generation);
+            _progress?.Seal();
+            CancelStartupWait();
+            Notify();
+            CancelSurfaceOpening();
+            _cancellation.Cancel();
+            var session = _session;
+            _session = null;
+            _startTask = null;
+            _surfaceTask = null;
+            ChildHandle = IntPtr.Zero;
+            if (session is null)
+            {
+                return;
+            }
+
+            try
+            {
+                await session.StopAsync("host window closing");
+            }
+            catch (Exception ex)
+            {
+                HostTrace.Event("host", "stop on close failed", ex);
+            }
+            finally
+            {
+                session.Dispose();
+            }
         }
         finally
         {
-            session.Dispose();
+            // The session log is already complete. This waits up to one second for debugger copies.
+            HostTrace.ReleaseDebugger();
         }
     }
 
@@ -790,30 +802,35 @@ internal sealed class EngineConnection
     }
 
     /// <summary>
-    /// Forwards one diagnostics line, or stores it until a subscriber exists.
+    /// Enqueues one diagnostics line for the pane.
     /// </summary>
     /// <param name="line">Line from <see cref="HostTrace.LineReady"/>. Stored as-is.</param>
-    /// <remarks>The backlog keeps the newest 400 lines. The oldest is removed before adding the 401st.</remarks>
+    /// <remarks>
+    /// <see cref="HostTrace"/> calls this outside its log lock. The sink is invoked outside
+    /// <see cref="_paneGate"/> and must only enqueue. With no sink, the newest
+    /// <see cref="DiagnosticPane.MaxPending"/> lines are retained and older ones are counted
+    /// as omissions. This method does not write the session log and does not call the debugger.
+    /// </remarks>
     private void DeliverDiagnostic(string line)
     {
-        Action<string>? handler;
-        lock (_diagnosticBacklog)
+        Action<string>? sink;
+        lock (_paneGate)
         {
-            handler = _diagnosticLogged;
-            if (handler is null)
+            sink = _diagnosticSink;
+            if (sink is null)
             {
-                if (_diagnosticBacklog.Count == 400)
+                _earlyDiagnostics.Enqueue(line);
+                while (_earlyDiagnostics.Count > DiagnosticPane.MaxPending)
                 {
-                    // The oldest line is discarded. A subscriber that attaches later never sees it.
-                    _diagnosticBacklog.RemoveAt(0);
+                    _earlyDiagnostics.Dequeue();
+                    _earlyOmitted++;
                 }
 
-                _diagnosticBacklog.Add(line);
                 return;
             }
         }
 
-        Publish(handler, line);
+        sink(line);
     }
 
     /// <summary>

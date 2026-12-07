@@ -34,7 +34,8 @@ internal object DesktopTrace {
     private var sessionId = "0"
 
     /**
-     * Stopwatch origin. Writing stderr does not wait on the host.
+     * Stopwatch origin. The line is flushed to stderr. The call returns when the
+     * pipe accepts it, so a host that stops reading can delay this thread.
      *
      * @param session session id printed on later lines. Blank becomes `"0"`.
      * @param attempt attempt id printed on later lines.

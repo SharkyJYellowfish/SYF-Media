@@ -23,6 +23,10 @@
     Gradle runs once. A direct build of this csproj builds the reference.
   -->
   <ItemGroup>
+    <InternalsVisibleTo Include="SyfMedia.DesktopHost.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\SyfMedia.Kotlin.msbuildproj">
       <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
       <SkipGetTargetFrameworkProperties>true</SkipGetTargetFrameworkProperties>

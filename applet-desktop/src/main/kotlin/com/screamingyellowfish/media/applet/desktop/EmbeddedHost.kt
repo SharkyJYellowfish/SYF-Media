@@ -173,6 +173,7 @@ internal object EmbeddedHost {
      */
     fun shutdown() {
         DesktopTrace.event("EmbeddedHost shutdown")
+        ProfileSession.finish()
         StartupProfiler.shutdown()
         try {
             frame?.dispose()

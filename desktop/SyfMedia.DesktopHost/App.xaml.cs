@@ -26,6 +26,13 @@ public partial class App : Application
             return;
         }
 
+        RunProfile.Start();
         new MainWindow().Show();
+    }
+
+    protected override void OnExit(ExitEventArgs e)
+    {
+        RunProfile.Stop();
+        base.OnExit(e);
     }
 }

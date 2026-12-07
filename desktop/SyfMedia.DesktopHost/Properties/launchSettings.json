@@ -1,0 +1,11 @@
+{
+  "profiles": {
+    "SyfMedia.DesktopHost": {
+      "commandName": "Project",
+      "environmentVariables": {
+        "SYF_PROFILE": "1",
+        "SYF_PROFILE_LABEL": "cloudflare-cold"
+      }
+    }
+  }
+}

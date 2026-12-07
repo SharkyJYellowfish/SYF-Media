@@ -470,7 +470,11 @@ private fun oneLogoAttempt(
         "list logo",
         "attempt start job=$jobLabel attempt=${index + 1} source=$source",
     )
-    val result = fetch(url, cancelled)
+    val result = if (!ProfileSession.enabled) {
+        fetch(url, cancelled)
+    } else {
+        ProfileSession.timeHttp(index > 0, jobLabel.hashCode()) { fetch(url, cancelled) }
+    }
     if (result.error == "cancelled" || cancelled()) {
         return ListLogoStep.Done(null)
     }
@@ -1021,7 +1025,11 @@ private fun fetchWithAttempts(
         if (cancelled()) {
             return null
         }
-        val result = fetch(url, cancelled)
+        val result = if (!ProfileSession.enabled) {
+            fetch(url, cancelled)
+        } else {
+            ProfileSession.timeHttp(attempt > 0, null) { fetch(url, cancelled) }
+        }
         last = result
         if (result.error == "cancelled" || cancelled()) {
             return null
@@ -1037,6 +1045,7 @@ private fun fetchWithAttempts(
         }
         var waited = 0L
         val delay = NetworkRetry.delayMs(attempt)
+        ProfileSession.retryScheduled(delay)
         while (waited < delay) {
             if (cancelled()) {
                 return null

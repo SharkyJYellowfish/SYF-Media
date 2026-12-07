@@ -129,6 +129,7 @@ internal class WebRadioPresenter(
             "id=$itemId success=${result.success} resumed=$resumed ${result.message}",
         )
         screen = result.screen
+        ProfileSession.mark("screen", result.screen.javaClass.simpleName ?: "screen")
         if (result.success && detail != null && !resumed) {
             val station = engine.stationCatalog.station(detail.stationUuid)
             if (station == null) {
@@ -162,6 +163,7 @@ internal class WebRadioPresenter(
         clearListReturn()
         val result = engine.back()
         DesktopTrace.event("navigation back", "success=${result.success}")
+        ProfileSession.mark("screen", "back")
         screen = result.screen
         armPlayingCountryReturn()
         ensureBrowseRoot()
@@ -195,6 +197,7 @@ internal class WebRadioPresenter(
         }
         DesktopTrace.event("navigation list", "success=${result.success}")
         screen = result.screen
+        ProfileSession.mark("screen", result.screen.javaClass.simpleName ?: "screen")
         refreshStations()
         syncListIdle()
     }

@@ -36,7 +36,10 @@ EngineSession.cs
 The process and communication session beneath that connection. Handles launching Java and communicating over redirected stdin, stdout, and stderr, together with startup handshakes and process termination. The precise division between this file and EngineConnection.cs requires their source.
 
 HostTrace.cs
-The host’s tracing pipeline. Reportedly sends timestamped diagnostic events to the Diagnostics pane, the session log file, and Windows OutputDebugStringW.
+The host’s tracing pipeline. Writes each accepted line to the session log, then queues a debugger copy and a batched pane update. The pane and the debugger queue are bounded; the session log is not.
+
+RunProfile.cs
+Opt-in performance measurement. SYF_PROFILE=1 samples the WPF dispatcher, the diagnostics pane, and the host and applet processes, and writes JSON Lines next to the session log. It is idle when the variable is unset.
 
 IconGeometryConverter.cs
 Converts icon identifiers into WPF vector geometry. Lets the host’s XAML select and draw icons without embedding the geometry directly into every button.

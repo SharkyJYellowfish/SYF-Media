@@ -195,6 +195,7 @@ internal sealed class EngineSession : IDisposable
             }
         }
 
+        RunProfile.ApplyTo(startInfo);
         startInfo.ArgumentList.Add("-Dfile.encoding=UTF-8");
         startInfo.ArgumentList.Add("-Dstdout.encoding=UTF-8");
         startInfo.ArgumentList.Add("-Dstderr.encoding=UTF-8");
@@ -226,6 +227,7 @@ internal sealed class EngineSession : IDisposable
         }
 
         ProcessId = _process.Id;
+        RunProfile.AttachChild(_process);
         _process.StandardInput.NewLine = "\n";
         _process.StandardInput.AutoFlush = true;
         HostTrace.Event("host", $"process started pid={ProcessId}");

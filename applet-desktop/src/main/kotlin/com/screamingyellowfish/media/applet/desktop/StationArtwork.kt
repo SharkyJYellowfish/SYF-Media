@@ -138,6 +138,81 @@ internal const val STATION_LIST_LOGO_REQUESTS = 4
 internal const val STATION_LIST_LOGO_DISK_REQUESTS = 2
 
 /**
+ * Listener notifications applied on one UI turn.
+ * A burst keeps a single [StationListLogoLoader] UI callback queued and runs at most this many.
+ * Each live subscription keeps its own pending result. A newer result replaces that
+ * subscription's older one. A different subscription is not discarded to make room.
+ */
+internal const val STATION_LIST_LOGO_UI_BATCH = 8
+
+/**
+ * One pending UI result per live listener.
+ *
+ * A second offer for the same listener replaces the image and the job token and
+ * keeps the original queue position. The image reference stays here until the
+ * listener runs, so eviction from the shared bitmap cache does not drop a result
+ * that is still waiting. [clear] and [remove] drop subscriptions that must not run.
+ * The map grows with the number of live listeners. It does not drop one listener
+ * to admit another.
+ */
+internal class LogoUiNotices<T, J> {
+    private class Pending<T, J>(var token: J, var image: T?)
+
+    private val pending = LinkedHashMap<(T?) -> Unit, Pending<T, J>>()
+
+    /** Records [image] for [listener]. A listener already waiting is updated in place. */
+    fun offer(listener: (T?) -> Unit, token: J, image: T?) {
+        val existing = pending[listener]
+        if (existing == null) {
+            pending[listener] = Pending(token, image)
+        } else {
+            existing.token = token
+            existing.image = image
+        }
+    }
+
+    /** Drops a listener that unsubscribed or whose row is gone. */
+    fun remove(listener: (T?) -> Unit) {
+        pending.remove(listener)
+    }
+
+    /** Drops every waiting result. */
+    fun clear() {
+        pending.clear()
+    }
+
+    fun isEmpty(): Boolean = pending.isEmpty()
+
+    /** Waiting listener count. The caller holds the loader lock. */
+    fun count(): Int = pending.size
+
+    /** True when some waiting result still belongs to [token]. */
+    fun hasToken(token: J): Boolean = pending.values.any { it.token === token }
+
+    /**
+     * Removes up to [max] results in the order they were first offered.
+     * A replaced image stays in that original position.
+     */
+    fun take(max: Int): List<LogoUiNotice<T, J>> {
+        val batch = ArrayList<LogoUiNotice<T, J>>(minOf(max, pending.size))
+        val iterator = pending.entries.iterator()
+        while (iterator.hasNext() && batch.size < max) {
+            val entry = iterator.next()
+            iterator.remove()
+            batch += LogoUiNotice(entry.key, entry.value.token, entry.value.image)
+        }
+        return batch
+    }
+}
+
+/** One listener result removed from [LogoUiNotices] for a UI turn. */
+internal class LogoUiNotice<T, J>(
+    val listener: (T?) -> Unit,
+    val token: J,
+    val image: T?,
+)
+
+/**
  * Pool for station-list logos. Sized to [STATION_LIST_LOGO_REQUESTS].
  * The loader does not submit more than that, so a long directory cannot sit ahead of a visible row.
  * This pool does not block playback or now-playing artwork.
@@ -187,6 +262,18 @@ private val stationListLogoRetryTimer = Executors.newSingleThreadScheduledExecut
  * bitmap was evicted reads [diskRead] on [diskExecutor] and does not wait for a
  * network slot. Now-playing artwork keeps [resolveStationLogo], which still waits
  * inside its own call.
+ *
+ * Listener delivery is separate from those pools. A finished job with no listeners
+ * does not call [onUi]. Jobs that still have listeners share one queued [onUi]
+ * callback. That callback applies at most [STATION_LIST_LOGO_UI_BATCH] notifications
+ * and, when more remain, queues one more callback so the UI thread can handle input.
+ * Each live listener keeps one pending result in [LogoUiNotices]. A later result for
+ * that same listener replaces the older one. Another listener's result is not dropped.
+ * The pending result holds the bitmap until the listener runs, including after the
+ * shared cache has evicted it. A listener removed before the callback runs is not
+ * invoked. [clear] drops the pending results and invalidates a callback that has
+ * already been posted. Decode stays on the worker: the bitmap is an immutable
+ * Compose image created off the UI thread, and the row reads it only after [onUi].
  */
 internal class StationListLogoLoader<T>(
     /** Same fetch contract as [StationArtwork]. Cancellation follows [LogoJob.cancelled] or [LogoJob.invalidated]. */
@@ -239,7 +326,11 @@ internal class StationListLogoLoader<T>(
     private val images = object : LinkedHashMap<String, T>(16, 0.75f, true) {
         /** Drops the least-recently used bitmap once the map grows past [maxEntries]. */
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, T>): Boolean {
-            return size > maxEntries
+            val drop = size > maxEntries
+            if (drop) {
+                ProfileSession.memoryEvict()
+            }
+            return drop
         }
     }
     /** In-flight shared jobs, keyed like [images]. */
@@ -269,6 +360,10 @@ internal class StationListLogoLoader<T>(
     private var diskInFlight = 0
     /** Jobs whose next attempt is waiting for [LogoJob.dueMs]. They are not in the ready queues. */
     private val retryWaiting = HashSet<LogoJob>()
+    /** One pending result per live listener. Not bounded by dropping other listeners. */
+    private val uiNotices = LogoUiNotices<T, LogoJob>()
+    /** True while an [onUi] callback is posted and has not released the queue. */
+    private var uiScheduled = false
     /**
      * Keys that decoded successfully in this process.
      * Survives eviction of [images], so a later snapshot does not fetch those stations again.
@@ -330,6 +425,8 @@ internal class StationListLogoLoader<T>(
             resolves.clear()
             pendingDelivery.forEach { it.invalidated = true }
             pendingDelivery.clear()
+            uiNotices.clear()
+            uiScheduled = false
             visibleWaiting.clear()
             backgroundWaiting.clear()
             retryWaiting.forEach { it.cancelRetry?.invoke() }
@@ -362,12 +459,15 @@ internal class StationListLogoLoader<T>(
             if (visitCountry != countryCode) {
                 if (visitCountry != null) {
                     endTrace = "visit end " + countsLocked() + " reason=country-changed"
+                    ProfileSession.visitEnded()
                 }
                 visitGeneration++
                 failedThisVisit.clear()
                 retireWaitingLocked()
                 visitCountry = countryCode
                 startTrace = "visit start " + countsLocked() + " reason=open"
+                ProfileSession.visitStarted()
+                ProfileSession.mark("visit", countryCode)
             }
             for (request in requests) {
                 offerBackgroundLocked(request)
@@ -392,6 +492,8 @@ internal class StationListLogoLoader<T>(
             if (visitCountry == null) {
                 return@synchronized null
             }
+            ProfileSession.visitEnded()
+            ProfileSession.mark("visit", "end")
             val line = "visit end " + countsLocked() + " reason=left-list"
             visitGeneration++
             failedThisVisit.clear()
@@ -421,9 +523,9 @@ internal class StationListLogoLoader<T>(
      * job has been removed.
      *
      * The returned function removes this listener from the job it joined. It does
-     * not stop the shared fetch, and it cannot drop a listener list [fetch] has
-     * already copied. [clear] can still suppress a copied list whose [onUi] runnable
-     * has not started.
+     * not stop the shared fetch. A listener removed before [notify] runs is not
+     * called, including when [fetch] already copied the listener list. [clear]
+     * drops a queued notification and invalidates a callback that has not finished.
      *
      * @param request Station whose logo is needed.
      * @param onResult Receives the bitmap, or null when this job finishes without one.
@@ -442,11 +544,14 @@ internal class StationListLogoLoader<T>(
             val cached = images[key]
             if (cached != null) {
                 hit = cached
+                ProfileSession.memoryHit()
                 emptyList()
             } else {
+                ProfileSession.memoryMiss()
                 val existing = jobs[key]
                 if (existing != null && !existing.finished && !existing.invalidated) {
                     existing.listeners += onResult
+                    ProfileSession.jobJoined()
                     // Joining the shared job clears cancelled. Unsubscribe does not set it,
                     // so a row leaving the list does not stop the fetch already running.
                     existing.cancelled = false
@@ -455,8 +560,13 @@ internal class StationListLogoLoader<T>(
                     takeReadyLocked()
                 } else {
                     retireReplacedIdentityLocked(request.uuid, key)
+                    val priorSlots = resolves[key] ?: 0
                     val job = newJob(key, request, visitGeneration)
                     job.listeners += onResult
+                    ProfileSession.jobQueued()
+                    if (priorSlots > 0) {
+                        ProfileSession.repeatCycle()
+                    }
                     jobs[key] = job
                     pendingDelivery += job
                     visibleWaiting.addLast(job)
@@ -604,12 +714,15 @@ internal class StationListLogoLoader<T>(
      * @param deliver False for an [Error] exit, which removes the current job and
      *        notifies nobody.
      */
-    private fun releaseJob(key: String, job: LogoJob, image: T?, deliver: Boolean): Released {
+    private fun releaseJob(key: String, job: LogoJob, image: T?, deliver: Boolean, elapsedMs: Long = -1): Released {
         synchronized(lock) {
             if (job.finished) {
                 return Released(null, emptyList())
             }
             val current = !job.invalidated && jobs[key] === job
+            if (current) {
+                ProfileSession.jobFinished(deliver && image != null, elapsedMs)
+            }
             job.finished = true
             val ready = freeAndPumpLocked(job)
             if (!current || !deliver) {
@@ -632,38 +745,116 @@ internal class StationListLogoLoader<T>(
     }
 
     /**
-     * Posts [listeners] through [onUi], then rechecks [LogoJob.invalidated].
+     * Queues each still-subscribed listener for one shared [onUi] callback.
      *
-     * A throw from [onUi] removes the pending delivery, traces `dispatch`, and
-     * does not call the listeners on this thread. Listener [Exception]s are
-     * traced and the remaining listeners still run. An [Error] from a listener
-     * is not caught.
+     * The callback is not posted when one is already waiting. It applies at most
+     * [STATION_LIST_LOGO_UI_BATCH] listeners and then posts again when listeners remain.
+     * A listener that is already waiting receives [image] in place of the older one.
+     * A throw from [onUi] drops the pending results, traces `dispatch`, and does not
+     * call the listeners on this thread. Listener [Exception]s are traced and the
+     * remaining listeners still run. An [Error] from a listener is not caught.
+     * The bitmap stays referenced by the pending result until that listener runs.
      */
     private fun deliver(job: LogoJob, listeners: List<(T?) -> Unit>, image: T?) {
+        val schedule = synchronized(lock) {
+            var arm = false
+            for (listener in listeners) {
+                if (!job.listeners.contains(listener)) {
+                    continue
+                }
+                uiNotices.offer(listener, job, image)
+                if (!uiScheduled) {
+                    uiScheduled = true
+                    arm = true
+                }
+            }
+            arm
+        }
+        if (schedule) {
+            scheduleUi()
+        }
+    }
+
+    /** Posts the next UI batch. A throw from [onUi] forgets the queued notifications. */
+    private fun scheduleUi() {
         try {
-            onUi { notify(job, listeners, image) }
+            onUi { drainUi() }
         } catch (ex: Exception) {
-            synchronized(lock) { pendingDelivery.remove(job) }
+            synchronized(lock) {
+                uiScheduled = false
+                uiNotices.clear()
+            }
             traceLogo("dispatch", ex)
         }
     }
 
     /**
-     * Invokes [listeners] outside [lock] when [job] has not been invalidated.
+     * Applies one batch, then posts again when notifications remain.
      *
-     * The invalidation check is the first action of a queued UI runnable, so
-     * [clear] after [deliver] returns and before the runnable starts drops the result.
+     * Ownership of the single posted callback is released before listeners run
+     * when the queue is empty, so a listener that completes another job can post
+     * its own callback. When items remain, this method still owns the callback
+     * and posts the continuation itself. A listener removed or invalidated since
+     * the result was queued is skipped. The image passed to the listener is the
+     * reference stored at offer time, not a fresh cache lookup.
+     */
+    private fun drainUi() {
+        val batch: List<LogoUiNotice<T, LogoJob>>
+        val more: Boolean
+        synchronized(lock) {
+            if (uiNotices.isEmpty()) {
+                uiScheduled = false
+                return
+            }
+            batch = uiNotices.take(STATION_LIST_LOGO_UI_BATCH)
+            more = !uiNotices.isEmpty()
+            if (!more) {
+                uiScheduled = false
+            }
+            val jobs = batch.map { it.token }.distinct()
+            for (finished in jobs) {
+                if (!uiNotices.hasToken(finished)) {
+                    pendingDelivery.remove(finished)
+                }
+            }
+        }
+        for (notice in batch) {
+            val job = notice.token
+            val live = synchronized(lock) {
+                !job.invalidated && job.listeners.contains(notice.listener)
+            }
+            if (!live) {
+                continue
+            }
+            try {
+                notice.listener(notice.image)
+            } catch (ex: Exception) {
+                traceLogo("listener", ex)
+            }
+        }
+        if (more) {
+            scheduleUi()
+        }
+    }
+
+    /**
+     * Invokes listeners that are still subscribed when [job] has not been invalidated.
+     *
+     * The check is the first action of a queued UI runnable, so [clear] or
+     * [unsubscribe] after [deliver] returns and before the runnable finishes
+     * drops that listener. Listeners run outside [lock].
      */
     private fun notify(job: LogoJob, listeners: List<(T?) -> Unit>, image: T?) {
-        val accepted = synchronized(lock) {
+        val live = synchronized(lock) {
             val current = !job.invalidated
             pendingDelivery.remove(job)
-            current
+            if (!current) {
+                emptyList()
+            } else {
+                listeners.filter { job.listeners.contains(it) }
+            }
         }
-        if (!accepted) {
-            return
-        }
-        listeners.forEach { listener ->
+        live.forEach { listener ->
             try {
                 listener(image)
             } catch (ex: Exception) {
@@ -689,12 +880,16 @@ internal class StationListLogoLoader<T>(
     /**
      * Removes one listener from [job]. The job and its HTTP call continue when
      * other listeners remain, and also when this was the last listener.
-     * [LogoJob.cancelled] is not set. A listener already copied by [releaseJob]
-     * is still invoked unless [clear] invalidates the job before [notify].
+     * [LogoJob.cancelled] is not set. A listener already copied into the UI queue
+     * is skipped by [notify] because it is no longer in [LogoJob.listeners].
      */
     private fun unsubscribe(job: LogoJob, onResult: (T?) -> Unit) {
         synchronized(lock) {
             job.listeners.remove(onResult)
+            uiNotices.remove(onResult)
+            if (job.finished && !uiNotices.hasToken(job)) {
+                pendingDelivery.remove(job)
+            }
             if (job.listeners.isEmpty() && backgroundWaiting.contains(job).not() && visibleWaiting.remove(job)) {
                 backgroundWaiting.addLast(job)
             }
@@ -726,10 +921,20 @@ internal class StationListLogoLoader<T>(
     private fun offerBackgroundLocked(request: StationLogoRequest) {
         val key = logoKey(request)
         retireReplacedIdentityLocked(request.uuid, key)
-        if (key in succeeded || key in failedThisVisit || images.containsKey(key) || jobs.containsKey(key)) {
+        if (images.containsKey(key)) {
+            ProfileSession.memoryHit()
             return
         }
+        if (key in succeeded || key in failedThisVisit || jobs.containsKey(key)) {
+            return
+        }
+        val priorSlots = resolves[key] ?: 0
         val job = newJob(key, request, visitGeneration)
+        ProfileSession.memoryMiss()
+        ProfileSession.jobQueued()
+        if (priorSlots > 0) {
+            ProfileSession.repeatCycle()
+        }
         jobs[key] = job
         pendingDelivery += job
         backgroundWaiting.addLast(job)
@@ -778,6 +983,7 @@ internal class StationListLogoLoader<T>(
         backgroundWaiting.remove(job)
         job.finished = true
         job.invalidated = true
+        ProfileSession.jobDiscarded()
         if (jobs[job.key] === job) {
             jobs.remove(job.key)
         }
@@ -914,6 +1120,26 @@ internal class StationListLogoLoader<T>(
         return visitCountry != null && job.generation == visitGeneration
     }
 
+    /**
+     * Current queue depths for the profiler.
+     * Returns null when profiling is off so the sampler does not take [lock].
+     * Order is network, visible, background, retries, UI notices.
+     */
+    internal fun profileGauges(): IntArray? {
+        if (!ProfileSession.enabled) {
+            return null
+        }
+        synchronized(lock) {
+            return intArrayOf(
+                inFlight,
+                visibleWaiting.size,
+                backgroundWaiting.size,
+                retryWaiting.size,
+                uiNotices.count(),
+            )
+        }
+    }
+
     /** Submit [ready]. Disk jobs use [diskExecutor] when one was supplied. */
     private fun submit(ready: List<LogoJob>) {
         for (job in ready) {
@@ -951,7 +1177,11 @@ internal class StationListLogoLoader<T>(
                 throw ex
             }
             if (image != null) {
-                val released = releaseJob(job.key, job, image, deliver = true)
+                ProfileSession.diskHit()
+                if (ProfileSession.enabled) {
+                    ProfileSession.noteDecodeIdentity(job.label.hashCode())
+                }
+                val released = releaseJob(job.key, job, image, deliver = true, elapsedMs = elapsed)
                 traceList(
                     "cache end job=${job.label} outcome=hit elapsedMs=$elapsed " +
                         "shown=${released.listeners?.isNotEmpty() == true} dispatched=${released.ready.isNotEmpty()}",
@@ -960,8 +1190,10 @@ internal class StationListLogoLoader<T>(
                 deliverReleased(job, released, image)
                 return
             }
+            ProfileSession.diskUnusable()
             traceList("cache end job=${job.label} outcome=unusable elapsedMs=$elapsed")
         } else {
+            ProfileSession.diskMiss()
             traceList("cache end job=${job.label} outcome=miss elapsedMs=$elapsed")
         }
         val ready = synchronized(lock) {
@@ -1022,7 +1254,7 @@ internal class StationListLogoLoader<T>(
             if (failure is InterruptedException) {
                 Thread.currentThread().interrupt()
             }
-            val released = releaseJob(job.key, job, image = null, deliver = true)
+            val released = releaseJob(job.key, job, image = null, deliver = true, elapsedMs = elapsed)
             traceList("job end job=${job.label} outcome=failed elapsedMs=$elapsed shown=false dispatched=${released.ready.isNotEmpty()}")
             submit(released.ready)
             deliverReleased(job, released, null)
@@ -1053,7 +1285,10 @@ internal class StationListLogoLoader<T>(
                 throw ex
             }
         }
-        val released = releaseJob(job.key, job, image, deliver = true)
+        if (image != null && ProfileSession.enabled) {
+            ProfileSession.noteDecodeIdentity(job.label.hashCode())
+        }
+        val released = releaseJob(job.key, job, image, deliver = true, elapsedMs = elapsed)
         val outcome = if (image != null) "decoded" else "missing"
         traceList(
             "job end job=${job.label} outcome=$outcome elapsedMs=$elapsed " +
@@ -1086,6 +1321,7 @@ internal class StationListLogoLoader<T>(
         if (!arm) {
             return
         }
+        ProfileSession.retryScheduled(delayMs)
         val cancel = try {
             scheduleRetry(delayMs) { onRetryDue(job) }
         } catch (ex: Exception) {

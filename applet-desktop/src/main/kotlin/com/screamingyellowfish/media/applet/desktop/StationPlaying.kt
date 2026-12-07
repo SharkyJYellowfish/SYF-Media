@@ -406,17 +406,25 @@ private fun TrackCover(
 /**
  * Decodes logo or artwork bytes into a Compose bitmap. ICO payloads are reduced
  * to an embedded PNG first. A decode failure is traced with a short kind and returns null.
+ * `Image.makeFromEncoded` and `toComposeImageBitmap` copy pixels into an immutable
+ * bitmap and do not touch Swing. Callers may run this on a worker. The bitmap is
+ * published to a row only from that row's UI callback.
  *
  * @param bytes Encoded image, or an ICO container.
  * @param source Trace label such as directory, catalog, or track. Not a URL.
  * @return The bitmap, or null when Skia rejects the bytes.
  */
 internal fun decodeStationLogo(bytes: ByteArray, source: String = "directory", trace: Boolean = true): ImageBitmap? {
+    val timing = ProfileSession.enabled
+    val started = if (timing) System.nanoTime() else 0L
     val payload = embeddedPng(bytes) ?: bytes
     val image = try {
         org.jetbrains.skia.Image.makeFromEncoded(payload)?.toComposeImageBitmap()
     } catch (ex: Exception) {
         null
+    }
+    if (timing) {
+        ProfileSession.logos.decode(image != null, System.nanoTime() - started, null)
     }
     if (trace && image == null) {
         DesktopTrace.event(
