@@ -38,7 +38,7 @@ internal object StartupWarmup {
             return
         }
         Thread({
-            DesktopTrace.span("startup warmup") {
+            DesktopTrace.span("startup warmup", trace = startupTraceLevel > 0) {
                 warmNativeAndAwt()
                 warmFonts()
                 warmSkikoAndCompose()
@@ -66,15 +66,15 @@ internal object StartupWarmup {
         if (nativeReady.get()) {
             return
         }
-        DesktopTrace.event("before native library initialization")
+        traceStartup("before native library initialization")
         DesktopTrace.progress("native-initializing")
         // Using the JNA singleton is what loads User32. The hash code itself is discarded.
         User32.INSTANCE.hashCode()
-        DesktopTrace.event("after native library initialization")
+        traceStartup("after native library initialization")
         DesktopTrace.progress("native-ready")
-        DesktopTrace.event("before AWT initialization")
+        traceStartup("before AWT initialization")
         Toolkit.getDefaultToolkit()
-        DesktopTrace.event("after AWT initialization")
+        traceStartup("after AWT initialization")
         nativeReady.set(true)
     }
 
@@ -83,7 +83,7 @@ internal object StartupWarmup {
      * Wrapped in a [DesktopTrace.span]. Exceptions from the font manager propagate on the warmup thread.
      */
     private fun warmFonts() {
-        DesktopTrace.span("font manager warmup") {
+        DesktopTrace.span("font manager warmup", trace = startupTraceLevel > 0) {
             Font(Font.DIALOG, Font.PLAIN, 12).getFamily()
         }
     }
@@ -94,7 +94,7 @@ internal object StartupWarmup {
      * A missing class throws from the warmup thread.
      */
     private fun warmSkikoAndCompose() {
-        DesktopTrace.span("skiko compose warmup") {
+        DesktopTrace.span("skiko compose warmup", trace = startupTraceLevel > 0) {
             Class.forName("org.jetbrains.skiko.SkiaLayer")
             Class.forName("org.jetbrains.skiko.Library")
             Class.forName("androidx.compose.ui.awt.ComposePanel")

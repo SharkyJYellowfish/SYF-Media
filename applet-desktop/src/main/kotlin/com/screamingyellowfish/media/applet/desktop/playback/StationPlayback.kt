@@ -42,6 +42,8 @@
 package com.screamingyellowfish.media.applet.desktop.playback
 
 import com.screamingyellowfish.media.applet.desktop.DesktopTrace
+import com.screamingyellowfish.media.applet.desktop.avatarTraceLevel
+import com.screamingyellowfish.media.applet.desktop.tracePlayback
 import com.screamingyellowfish.media.engine.Station
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -598,7 +600,7 @@ internal class StationPlayback(
             if (!accepted) {
                 return
             }
-            DesktopTrace.event("playback playing", traceFields())
+            tracePlayback("playback playing") { traceFields() }
             publish(PlaybackStatus.Playing)
         }
 
@@ -632,10 +634,7 @@ internal class StationPlayback(
                 attemptToken.incrementAndGet()
                 val opening = !heardPlaying && isConnectionOpening(type) && windowSelection == newest.get()
                 val retryable = opening && attempt < PLAYBACK_ATTEMPTS
-                DesktopTrace.event(
-                    "playback attempt failed",
-                    traceFields() + " type=$type retryable=$retryable",
-                )
+                tracePlayback("playback attempt failed") { traceFields() + " type=$type retryable=$retryable" }
                 // More than one retry delay schedules another open. A shorter remainder
                 // only shows Reconnecting until the deadline. Other opening failures
                 // close the window. Anything else is a final failure without connectionTimeout.
@@ -756,14 +755,12 @@ internal class StationPlayback(
             armInitializingCountdown(token)
         }
         clearNowPlaying()
-        DesktopTrace.event(
-            "playback requested",
-            "station=${station.uuid} codec=${traceField(station.codec)} attempt=1",
-        )
-        DesktopTrace.event(
-            "playback directory fields",
-            "station=${station.uuid} tags=${tagCount(station.tags)} favicon=${if (station.faviconUrl.isBlank()) "missing" else "present"}",
-        )
+        tracePlayback("playback requested") {
+            "station=${station.uuid} codec=${traceField(station.codec)} attempt=1"
+        }
+        tracePlayback("playback directory fields") {
+            "station=${station.uuid} tags=${tagCount(station.tags)} favicon=${if (station.faviconUrl.isBlank()) "missing" else "present"}"
+        }
         enqueue { drain() }
     }
 
@@ -924,10 +921,9 @@ internal class StationPlayback(
         val next = attempt + 1
         val selection = newest.get()
         val station = activeStation ?: return
-        DesktopTrace.event(
-            "playback retry scheduled",
-            traceFields() + " next=$next/${PLAYBACK_ATTEMPTS} delayMs=$RETRY_DELAY_MS type=$type",
-        )
+        tracePlayback("playback retry scheduled") {
+            traceFields() + " next=$next/${PLAYBACK_ATTEMPTS} delayMs=$RETRY_DELAY_MS type=$type"
+        }
         pendingRetry = retries.schedule(RETRY_DELAY_MS) {
             val accepted = synchronized(recoveryLock) {
                 !released.get() && newest.get() == selection && !heardPlaying && nanosLeft(selection) > 0L
@@ -1336,7 +1332,7 @@ internal class StationPlayback(
         val ticket = pendingRetry ?: return
         pendingRetry = null
         ticket.cancel()
-        DesktopTrace.event("playback retry cancelled", "station=$activeUuid reason=$reason")
+        tracePlayback("playback retry cancelled") { "station=$activeUuid reason=$reason" }
     }
 
     /**
@@ -1387,10 +1383,9 @@ internal class StationPlayback(
         armDeadline(selection)
         armTick(selection)
         publishSeconds(selection, countdownSeconds(PLAYBACK_RECOVERY_WINDOW_NS))
-        DesktopTrace.event(
-            "playback recovery started",
-            traceFields() + " windowMs=$PLAYBACK_RECOVERY_WINDOW_MS boundMs=$PLAYBACK_ATTEMPT_BOUND_MS",
-        )
+        tracePlayback("playback recovery started") {
+            traceFields() + " windowMs=$PLAYBACK_RECOVERY_WINDOW_MS boundMs=$PLAYBACK_ATTEMPT_BOUND_MS"
+        }
     }
 
     /**
@@ -1432,7 +1427,7 @@ internal class StationPlayback(
             if (!accepted) {
                 return@schedule
             }
-            DesktopTrace.event("playback attempt bound", traceFields() + " boundMs=$PLAYBACK_ATTEMPT_BOUND_MS")
+            tracePlayback("playback attempt bound") { traceFields() + " boundMs=$PLAYBACK_ATTEMPT_BOUND_MS" }
             try {
                 attemptStop.execute {
                     try {
@@ -1595,7 +1590,7 @@ internal class StationPlayback(
             if (initSelection != request.token) {
                 armInitializingCountdown(request.token)
             }
-            DesktopTrace.event("playback libvlc init start", traceFields())
+            tracePlayback("playback libvlc init start") { traceFields() }
         }
         val audio = readySession(request) ?: return
         val initMs = (System.nanoTime() - initStarted) / 1_000_000L
@@ -1637,7 +1632,7 @@ internal class StationPlayback(
             DesktopTrace.event("playback opening skipped", "reason=expired initMs=$initMs station=${station.uuid}")
             return
         }
-        DesktopTrace.event("playback opening", traceFields() + " initMs=$initMs")
+        tracePlayback("playback opening") { traceFields() + " initMs=$initMs" }
         val lease = AttemptLease(generation, audio)
         synchronized(recoveryLock) {
             activeLease = lease
@@ -2063,10 +2058,12 @@ internal class StationPlayback(
                 trackArtworkUrl = published.artworkUrl
                 trackArtist = if (published.text.isBlank()) "" else published.artist
                 trackSong = if (published.text.isBlank()) "" else published.song
-                DesktopTrace.event(
-                    "playback artwork",
-                    "result=${if (published.text.isBlank()) "cleared" else if (published.artworkUrl.isBlank()) "absent" else "supplied"}",
-                )
+                if (avatarTraceLevel > 0) {
+                    DesktopTrace.event(
+                        "playback artwork",
+                        "result=${if (published.text.isBlank()) "cleared" else if (published.artworkUrl.isBlank()) "absent" else "supplied"}",
+                    )
+                }
             }
         }
     }

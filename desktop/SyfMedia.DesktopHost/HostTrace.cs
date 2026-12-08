@@ -31,6 +31,48 @@ internal static class HostTrace
 {
     public static readonly string SessionId = Guid.NewGuid().ToString("N")[..8];
 
+    /// <summary>
+    /// Startup, warmup, embedding, sizing, and handshake diagnostics.
+    /// 0 emits nothing. Set this to 1 in this source file and rebuild the host to enable.
+    /// The applet has its own <c>startupTraceLevel</c>. Protocol lines are not gated here.
+    /// Profile path announcements use this same gate. <c>SYF_PROFILE</c> files still write.
+    /// </summary>
+    internal static int StartupTraceLevel;
+
+    /// <summary>
+    /// Navigation diagnostics. 0 emits nothing. Set this to 1 in this source file and rebuild the host to enable.
+    /// The applet has its own <c>navigationTraceLevel</c>.
+    /// </summary>
+    internal static int NavigationTraceLevel;
+
+    /// <summary>
+    /// Emits <paramref name="message"/> when <see cref="StartupTraceLevel"/> is positive.
+    /// The supplier is not called when the control is off.
+    /// </summary>
+    internal static void TraceStartup(Func<string> message)
+    {
+        if (StartupTraceLevel <= 0)
+        {
+            return;
+        }
+
+        Event("host", message());
+    }
+
+    /// <summary>
+    /// Emits <paramref name="message"/> when <see cref="NavigationTraceLevel"/> is positive.
+    /// The supplier is not called when the control is off.
+    /// </summary>
+    internal static void TraceNavigation(Func<string> message)
+    {
+        if (NavigationTraceLevel <= 0)
+        {
+            return;
+        }
+
+        Event("host", message());
+    }
+
     private static readonly object Gate = new();
     private static readonly Encoding Utf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
     private static readonly List<string> Backlog = new();
@@ -93,7 +135,7 @@ internal static class HostTrace
     {
         _attempt = attempt;
         _clock = Stopwatch.StartNew();
-        Event("host", $"attempt clock started attempt={attempt}");
+        TraceStartup(() => $"attempt clock started attempt={attempt}");
     }
 
     public static void Event(string source, string message, Exception? exception = null)
@@ -116,6 +158,12 @@ internal static class HostTrace
     public static void AcceptKotlinLine(string line)
     {
         if (string.IsNullOrEmpty(line))
+        {
+            return;
+        }
+
+        // Protocol lines stay on stderr for the handshake. This copy is only the diagnostic echo.
+        if (StartupTraceLevel <= 0 && IsProtocolEcho(line))
         {
             return;
         }
@@ -297,6 +345,12 @@ internal static class HostTrace
         }
     }
 
+    private static bool IsProtocolEcho(string line)
+    {
+        return line.Contains("applet-desktop: listening", StringComparison.Ordinal)
+            || line.StartsWith("applet-desktop: progress stage=", StringComparison.Ordinal);
+    }
+
     private static string Redact(string line)
     {
         return System.Text.RegularExpressions.Regex.Replace(
@@ -338,10 +392,14 @@ internal static class HostTrace
         {
             AutoFlush = true,
         };
-        var opened = Format("host", "session log " + LogPath);
-        writer.WriteLine(opened);
-        writer.Flush();
-        DeliverToDebugger(opened);
+        if (StartupTraceLevel > 0)
+        {
+            var opened = Format("host", "session log " + LogPath);
+            writer.WriteLine(opened);
+            writer.Flush();
+            DeliverToDebugger(opened);
+        }
+
         return writer;
     }
 

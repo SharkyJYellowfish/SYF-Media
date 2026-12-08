@@ -388,12 +388,15 @@ class AlbumArtworkTest {
  */
 private fun catalogAttemptLines(block: () -> Unit): List<String> {
     val previous = System.err
+    val previousLevel = avatarTraceLevel
+    avatarTraceLevel = 1
     val buffer = ByteArrayOutputStream()
     System.setErr(PrintStream(buffer, true, StandardCharsets.UTF_8))
     try {
         block()
     } finally {
         System.setErr(previous)
+        avatarTraceLevel = previousLevel
     }
     return buffer.toString(StandardCharsets.UTF_8).lineSequence().filter { "catalog attempt" in it }.toList()
 }

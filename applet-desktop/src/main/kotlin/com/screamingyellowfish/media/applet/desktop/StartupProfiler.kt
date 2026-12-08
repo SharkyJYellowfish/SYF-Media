@@ -70,10 +70,9 @@ internal object StartupProfiler {
                 rec.name = "syf-addNotify"
                 rec.start()
                 if (recording.compareAndSet(null, rec)) {
-                    DesktopTrace.event(
-                        "startup profile jfr armed",
-                        "settings=${config?.name ?: "manual-sample"} thread=${Thread.currentThread().name}",
-                    )
+                    traceStartup("startup profile jfr armed") {
+                        "settings=${config?.name ?: "manual-sample"} thread=${Thread.currentThread().name}"
+                    }
                 } else {
                     rec.close()
                 }
@@ -105,7 +104,7 @@ internal object StartupProfiler {
                 Files.createDirectories(dir)
                 val dump = dir.resolve("addNotify-session-${DesktopTrace.sessionId()}.jfr")
                 rec.dump(dump)
-                DesktopTrace.event("startup profile jfr dump", "path=$dump")
+                traceStartup("startup profile jfr dump") { "path=$dump" }
             } catch (ex: Exception) {
                 DesktopTrace.event("startup profile jfr dump failed", ex.javaClass.simpleName + ": " + ex.message)
             } finally {

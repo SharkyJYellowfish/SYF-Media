@@ -11,6 +11,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:local="clr-namespace:SyfMedia.DesktopHost"
         Title="SYF Media Desktop Host"
+        Icon="pack://application:,,,/Assets/syf.ico"
         SizeToContent="WidthAndHeight"
         ResizeMode="CanMinimize"
         WindowStartupLocation="CenterScreen">

@@ -45,6 +45,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed as lazyItemsIndexed
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.rememberScrollbarAdapter
@@ -175,13 +176,54 @@ private fun OnlineRadioBoard(screen: AppScreen.Tiles, presenter: WebRadioPresent
 }
 
 /**
- * Country menu as a two-column grid. The scrollbar uses [WebRadioPresenter.countryGridState].
+ * Country menu as a two-column grid with the station-list character strip on its left.
+ * The strip uses the same cells and gestures. Its opening character is the first visible
+ * country, not the station list's digit stop, and this screen does not arm the idle return.
+ * The scrollbar uses [WebRadioPresenter.countryGridState].
  *
  * @param screen Menu title and country items.
  * @param presenter Selection and back.
  */
 @Composable
 private fun CountryDirectory(screen: AppScreen.Menu, presenter: WebRadioPresenter) {
+    val gridState = presenter.countryGridState
+    val names = screen.items.map { it.label }
+    // One cursor for this menu. Leaving the screen drops it, which also drops an active hold.
+    val characterCursor = remember { StationCharacterCursor() }
+    val visibleName = visibleCountryName(gridState, names)
+    characterCursor.visibleName = visibleName
+    characterCursor.replaceStations(names) { sequence ->
+        visibleName?.let(::stationJumpKey)?.takeIf { it in sequence } ?: sequence.firstOrNull()
+    }
+    if (!characterCursor.held && !characterCursor.pinned) {
+        if (characterCursor.engaged) {
+            characterCursor.followVisible(visibleName)
+        } else {
+            characterCursor.adoptVisible(visibleName)
+        }
+    }
+    val shownCharacter = if (characterCursor.held || !characterCursor.engaged || characterCursor.pinned) {
+        characterCursor.glyph
+    } else {
+        stationJumpKey(visibleName.orEmpty())?.glyph.orEmpty()
+    }
+    // A scroll the user started updates the character. Programmatic jumps do not count as that scroll.
+    LaunchedEffect(gridState, characterCursor) {
+        snapshotFlow { gridState.isScrollInProgress }.collect { active ->
+            if (active && !characterCursor.programmaticScroll) {
+                characterCursor.followUserScroll()
+                characterCursor.engage()
+            }
+        }
+    }
+    // Leaving the screen during a hold cancels the repeat and does not jump.
+    DisposableEffect(characterCursor) {
+        onDispose { characterCursor.cancel() }
+    }
+    val density = LocalDensity.current
+    val rowPx = with(density) { CountryCellHeight.roundToPx() }
+    val gapPx = with(density) { CountryRowGap.roundToPx() }
+    val viewportPx = with(density) { CountryGridViewport.roundToPx() }
     AppletHeader(
         title = screen.title,
         showBack = true,
@@ -191,23 +233,34 @@ private fun CountryDirectory(screen: AppScreen.Menu, presenter: WebRadioPresente
     )
     Row(
         modifier = Modifier
-            .offset(89.dp, 99.dp)
-            .size(534.dp, 184.dp),
+            .offset(32.dp, 99.dp)
+            .size(591.dp, CountryGridViewport),
     ) {
+        StationNavStrip(
+            character = shownCharacter,
+            foot = "",
+            onFoot = null,
+            jumpTop = Modifier.countryEdgeArrow(presenter, characterCursor, gridState, toEnd = false, rowPx, gapPx, viewportPx),
+            previous = Modifier.countryCharacterArrow(presenter, characterCursor, gridState, -1, rowPx, gapPx, viewportPx),
+            next = Modifier.countryCharacterArrow(presenter, characterCursor, gridState, 1, rowPx, gapPx, viewportPx),
+            jumpBottom = Modifier.countryEdgeArrow(presenter, characterCursor, gridState, toEnd = true, rowPx, gapPx, viewportPx),
+            modifier = Modifier.width(StationNavWidth).fillMaxHeight(),
+        )
+        Spacer(Modifier.width(StationNavGap))
         LazyVerticalGrid(
-            columns = GridCells.Fixed(2),
-            state = presenter.countryGridState,
+            columns = GridCells.Fixed(CountryGridColumns),
+            state = gridState,
             modifier = Modifier.weight(1f).fillMaxHeight(),
             contentPadding = PaddingValues(0.dp),
-            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
-            verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(CountryRowGap),
         ) {
             gridItems(screen.items, key = { it.id }) { item ->
                 CountryCell(item, onClick = { presenter.select(item.id) })
             }
         }
         VerticalScrollbar(
-            adapter = rememberScrollbarAdapter(presenter.countryGridState),
+            adapter = rememberScrollbarAdapter(gridState),
             modifier = Modifier.fillMaxHeight().width(12.dp).padding(start = 4.dp),
         )
     }
@@ -414,10 +467,34 @@ private fun StationDirectory(screen: AppScreen.StationList, presenter: WebRadioP
                 } else {
                     null
                 },
-                jumpTop = Modifier.listEdgeArrow(presenter, characterCursor, listState, toEnd = false, rowPx, viewportPx),
-                previous = Modifier.characterArrow(presenter, characterCursor, listState, -1, rowPx, viewportPx),
-                next = Modifier.characterArrow(presenter, characterCursor, listState, 1, rowPx, viewportPx),
-                jumpBottom = Modifier.listEdgeArrow(presenter, characterCursor, listState, toEnd = true, rowPx, viewportPx),
+                jumpTop = Modifier.listEdgeArrow(
+                    presenter,
+                    characterCursor,
+                    toEnd = false,
+                    visibleIndex = { listState.firstVisibleItemIndex },
+                    visibleOffset = { listState.firstVisibleItemScrollOffset },
+                    rowPx = rowPx,
+                    viewportPx = viewportPx,
+                    scrollTo = { position ->
+                        listState.scrollToItem(position.index, position.offset)
+                    },
+                ),
+                previous = Modifier.stationCharacterArrow(presenter, characterCursor, listState, -1, rowPx, viewportPx),
+                next = Modifier.stationCharacterArrow(presenter, characterCursor, listState, 1, rowPx, viewportPx),
+                jumpBottom = Modifier.listEdgeArrow(
+                    presenter,
+                    characterCursor,
+                    toEnd = true,
+                    visibleIndex = { listState.firstVisibleItemIndex },
+                    visibleOffset = { listState.firstVisibleItemScrollOffset },
+                    rowPx = rowPx,
+                    viewportPx = viewportPx,
+                    scrollTo = { _ ->
+                        // Bottom edge at the moment of the scroll, from the current station count.
+                        val position = bottomEdgeScroll(characterCursor.names.size, rowPx, viewportPx)
+                        listState.scrollToItem(position.index, position.offset)
+                    },
+                ),
                 modifier = Modifier.width(StationNavWidth).fillMaxHeight(),
             )
             Spacer(Modifier.width(StationNavGap))
@@ -631,7 +708,19 @@ private enum class StationListSort(val label: String) {
 /** Menu order: A–Z, Z–A, then Genre. */
 private val StationListSorts = listOf(StationListSort.Az, StationListSort.Za, StationListSort.Genre)
 
-/** Width of the left navigator inside the station list. */
+/** Cells in one country-grid row. */
+private const val CountryGridColumns = 2
+
+/** Country cell height. [gridContentPx] uses the same value, so the bottom edge matches the cells. */
+private val CountryCellHeight = 42.dp
+
+/** Gap between country rows. It is not added after the last row. */
+private val CountryRowGap = 4.dp
+
+/** Visible height of the country grid, shared with the navigation strip. */
+private val CountryGridViewport = 184.dp
+
+/** Width of the left navigator inside the station list and the country grid. */
 private val StationNavWidth = 64.dp
 /** Gap between the navigator and the station rows. */
 private val StationNavGap = 4.dp
@@ -818,35 +907,142 @@ private fun StationNavButton(mark: StationNavMark, modifier: Modifier, gestures:
 }
 
 /**
- * Character-arrow gestures. The press steps once immediately. [repeatCharacterHold]
- * keeps stepping while the pointer stays down, which changes the glyph only.
- * The list moves on release: [StationCharacterCursor.release] supplies the first
- * station of the landed key, and [clampedStationScroll] keeps that target inside
- * the rows that fill the viewport. A cancel, or a release with no index, does
- * not scroll. The scroll runs on the composition scope and is marked programmatic
- * until it finishes, so it is not a user scroll. The press clears list-return.
- *
- * @receiver Modifier of the arrow cell.
- * @param presenter Clears list-return when the press begins.
- * @param cursor Character state the hold steps.
- * @param listState List scrolled after a committed release.
- * @param direction Negative steps toward the previous key. Positive steps toward the next key.
- * @param rowPx Station row height in pixels.
- * @param viewportPx Visible list height in pixels.
- * @return The receiver plus this pointer input.
+ * Station-list character arrow. The release scroll is one row per station.
+ * [StationCharacterCursor.noteLandedStation] pins the glyph when that row is a different key.
  */
 @Composable
-private fun Modifier.characterArrow(
+private fun Modifier.stationCharacterArrow(
     presenter: WebRadioPresenter,
     cursor: StationCharacterCursor,
     listState: LazyListState,
     direction: Int,
     rowPx: Int,
     viewportPx: Int,
+): Modifier = characterArrow(
+    presenter,
+    cursor,
+    direction,
+    positionOf = { index -> clampedStationScroll(index, cursor.names.size, rowPx, viewportPx) },
+    scrollTo = { position ->
+        // Pin before the scroll so a scroll observation cannot replace the stepped key.
+        cursor.noteLandedStation(cursor.names.getOrNull(position.index))
+        listState.scrollToItem(position.index, position.offset)
+    },
+    onLanded = { _, _ -> },
+)
+
+/**
+ * Country-grid character arrow. The release scroll uses the row that contains the
+ * first matching country, including a match in the second column.
+ * When that row cannot sit at the top, the glyph follows the first visible country.
+ */
+@Composable
+private fun Modifier.countryCharacterArrow(
+    presenter: WebRadioPresenter,
+    cursor: StationCharacterCursor,
+    gridState: LazyGridState,
+    direction: Int,
+    rowPx: Int,
+    gapPx: Int,
+    viewportPx: Int,
+): Modifier = characterArrow(
+    presenter,
+    cursor,
+    direction,
+    positionOf = { index ->
+        clampedGridScroll(index, cursor.names.size, CountryGridColumns, rowPx, gapPx, viewportPx)
+    },
+    scrollTo = { position -> gridState.scrollToItem(position.index, position.offset) },
+    onLanded = { index, position ->
+        val rowStart = gridRowStart(index, CountryGridColumns)
+        val aligned = position.index == rowStart && position.offset == 0 &&
+            gridState.firstVisibleItemIndex == rowStart &&
+            gridState.firstVisibleItemScrollOffset == 0
+        if (aligned) {
+            cursor.noteLandedStation(cursor.names.getOrNull(gridState.firstVisibleItemIndex))
+        } else {
+            cursor.followUserScroll()
+            cursor.adoptVisible(cursor.names.getOrNull(gridState.firstVisibleItemIndex))
+        }
+    },
+)
+
+/**
+ * Country top and bottom arrows. [gridBottomScroll] is the natural maximum.
+ * A press that is already on that edge does not scroll. After a move, the glyph
+ * is the first visible country.
+ */
+@Composable
+private fun Modifier.countryEdgeArrow(
+    presenter: WebRadioPresenter,
+    cursor: StationCharacterCursor,
+    gridState: LazyGridState,
+    toEnd: Boolean,
+    rowPx: Int,
+    gapPx: Int,
+    viewportPx: Int,
+): Modifier = listEdgeArrow(
+    presenter,
+    cursor,
+    toEnd = toEnd,
+    visibleIndex = { gridState.firstVisibleItemIndex },
+    visibleOffset = { gridState.firstVisibleItemScrollOffset },
+    rowPx = rowPx,
+    viewportPx = viewportPx,
+    edgeTarget = { end ->
+        if (end) {
+            gridBottomScroll(cursor.names.size, CountryGridColumns, rowPx, gapPx, viewportPx)
+        } else {
+            StationListScroll(0, 0)
+        }
+    },
+    atEdge = { if (toEnd) !gridState.canScrollForward else !gridState.canScrollBackward },
+    scrollTo = { position -> gridState.scrollToItem(position.index, position.offset) },
+    onLanded = {
+        cursor.adoptVisible(cursor.names.getOrNull(gridState.firstVisibleItemIndex))
+    },
+)
+
+/**
+ * Name at [LazyGridState.firstVisibleItemIndex]. An index past the end uses the last name.
+ *
+ * @param gridState Scroll position read during composition.
+ * @param names Country names in grid order.
+ * @return That name, or null when [names] is empty.
+ */
+private fun visibleCountryName(gridState: LazyGridState, names: List<String>): String? {
+    if (names.isEmpty()) return null
+    return names.getOrNull(gridState.firstVisibleItemIndex) ?: names.last()
+}
+
+/**
+ * Character-arrow gestures. The press steps once immediately. [repeatCharacterHold]
+ * waits [STATION_CHARACTER_HOLD_DELAY_MS], then steps every [STATION_CHARACTER_REPEAT_MS].
+ * Those later steps change the glyph only.
+ * The list moves on release. A cancel, or a release with no index, does not scroll.
+ * The scroll runs on the composition scope and is marked programmatic until it finishes.
+ *
+ * @receiver Modifier of the arrow cell.
+ * @param presenter Clears list-return when the press begins.
+ * @param cursor Character state the hold steps.
+ * @param direction Negative steps toward the previous key. Positive steps toward the next key.
+ * @param positionOf Scroll for the index from [StationCharacterCursor.release].
+ * @param scrollTo Applies that scroll after the pointer is released.
+ * @param onLanded Called after [scrollTo] with the release index and the requested position.
+ * @return The receiver plus this pointer input.
+ */
+@Composable
+private fun Modifier.characterArrow(
+    presenter: WebRadioPresenter,
+    cursor: StationCharacterCursor,
+    direction: Int,
+    positionOf: (Int) -> StationListScroll,
+    scrollTo: suspend (StationListScroll) -> Unit,
+    onLanded: suspend (Int, StationListScroll) -> Unit,
 ): Modifier {
     // Composition scope, not the gesture coroutine. Restarting this pointer input does not cancel the release scroll.
     val scope = rememberCoroutineScope()
-    return pointerInput(cursor, listState, direction, rowPx, viewportPx) {
+    return pointerInput(cursor, direction) {
         awaitEachGesture {
             awaitFirstDown()
             // Hold and release. press and repeat change the glyph. The list scrolls only if the pointer goes up.
@@ -862,12 +1058,12 @@ private fun Modifier.characterArrow(
                     val index = cursor.release()
                     if (index != null) {
                         // Clamp the character jump so the target row goes to the top only while the viewport stays filled. A later key stops on that last filled offset.
-                        val position = clampedStationScroll(index, cursor.names.size, rowPx, viewportPx)
-                        cursor.noteLandedStation(cursor.names.getOrNull(position.index))
+                        val position = positionOf(index)
                         cursor.programmaticScroll = true
                         scope.launch {
                             try {
-                                listState.scrollToItem(position.index, position.offset)
+                                scrollTo(position)
+                                onLanded(index, position)
                             } finally {
                                 cursor.settle()
                                 cursor.programmaticScroll = false
@@ -896,33 +1092,46 @@ private fun Modifier.characterArrow(
  * @receiver Modifier of the edge cell.
  * @param presenter Clears list-return when the press begins.
  * @param cursor Edge and character state.
- * @param listState List scrolled after a committed release.
  * @param toEnd True for the bottom edge. False for the top.
- * @param rowPx Station row height in pixels.
- * @param viewportPx Visible list height in pixels.
+ * @param visibleIndex First visible cell or row before the press.
+ * @param visibleOffset Pixel offset of that cell or row.
+ * @param rowPx Row or cell height in pixels.
+ * @param viewportPx Visible height in pixels.
+ * @param edgeTarget Scroll [StationCharacterCursor.beginEdge] should apply.
+ * Null uses the single-column station edge.
+ * @param atEdge True when that edge is already showing. Null uses the station-list comparison.
+ * @param scrollTo Applies the released edge. The station list recomputes the bottom from the current count.
+ * @param onLanded Called after a committed scroll. The country grid copies the first visible country.
  * @return The receiver plus this pointer input.
  */
 @Composable
 private fun Modifier.listEdgeArrow(
     presenter: WebRadioPresenter,
     cursor: StationCharacterCursor,
-    listState: LazyListState,
     toEnd: Boolean,
+    visibleIndex: () -> Int,
+    visibleOffset: () -> Int,
     rowPx: Int,
     viewportPx: Int,
+    edgeTarget: ((Boolean) -> StationListScroll)? = null,
+    atEdge: (() -> Boolean)? = null,
+    scrollTo: suspend (StationListScroll) -> Unit,
+    onLanded: suspend () -> Unit = {},
 ): Modifier {
     // Composition scope, so the edge scroll is not cancelled by a restart of this pointer input.
     val scope = rememberCoroutineScope()
-    return pointerInput(cursor, listState, toEnd, rowPx, viewportPx) {
+    return pointerInput(cursor, toEnd, rowPx, viewportPx) {
         awaitEachGesture {
             awaitFirstDown()
             presenter.clearListReturn()
             val target = cursor.beginEdge(
                 toEnd,
-                listState.firstVisibleItemIndex,
-                listState.firstVisibleItemScrollOffset,
+                visibleIndex(),
+                visibleOffset(),
                 rowPx,
                 viewportPx,
+                target = edgeTarget?.invoke(toEnd),
+                alreadyThere = atEdge?.invoke(),
             )
             if (target == null) {
                 if (toEnd && cursor.names.isNotEmpty() && waitForUpOrCancellation() != null) {
@@ -939,13 +1148,8 @@ private fun Modifier.listEdgeArrow(
             cursor.programmaticScroll = true
             scope.launch {
                 try {
-                    // Bottom edge at the moment of the scroll, from the current station count, row height, and viewport.
-                    val position = if (toEnd) {
-                        bottomEdgeScroll(cursor.names.size, rowPx, viewportPx)
-                    } else {
-                        target
-                    }
-                    listState.scrollToItem(position.index, position.offset)
+                    scrollTo(target)
+                    onLanded()
                 } finally {
                     cursor.finishEdgeScroll()
                     cursor.programmaticScroll = false
@@ -1431,7 +1635,7 @@ private fun BrowseTile(item: MenuItem, onClick: () -> Unit) {
     }
 }
 
-/** Country name centered in the existing 42 dp cell. Long names stay on one line. */
+/** Country name centered in the existing [CountryCellHeight] cell. Long names stay on one line. */
 @Composable
 private fun CountryCell(item: MenuItem, onClick: () -> Unit) {
     // Unkeyed. This cell's focus source; the border uses FocusRing while it is focused.
@@ -1441,7 +1645,7 @@ private fun CountryCell(item: MenuItem, onClick: () -> Unit) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(42.dp)
+            .height(CountryCellHeight)
             .background(TileBackground)
             .border(BorderStroke(1.dp, border))
             .clickable(interactionSource = interaction, onClick = onClick)

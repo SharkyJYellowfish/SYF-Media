@@ -60,9 +60,7 @@ internal static class RunProfile
             debuggerDropped: () => HostTrace.DebuggerDropped);
         _runtime = runtime;
         runtime.Start();
-        HostTrace.Event(
-            "host",
-            "profile output host=" + runtime.HostPath + " applet=" + runtime.AppletPath);
+        HostTrace.TraceStartup(() => "profile output host=" + runtime.HostPath + " applet=" + runtime.AppletPath);
     }
 
     /// <summary>Writes a final summary and waits up to one second. Further calls do nothing.</summary>

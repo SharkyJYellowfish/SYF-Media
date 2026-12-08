@@ -205,7 +205,7 @@ internal sealed class EngineConnection
         if (_startTask is { IsCompleted: false })
         {
             // A second caller, such as Diagnostics Start during the window's own start, waits on the same JVM.
-            HostTrace.Event("host", "start joins in-flight Kotlin session");
+            HostTrace.TraceStartup(() => "start joins in-flight Kotlin session");
             return _startTask;
         }
 
@@ -232,7 +232,7 @@ internal sealed class EngineConnection
         if (_surfaceTask is { IsCompleted: false })
         {
             // The HWND and initiator of this call are not applied to the attempt already running.
-            HostTrace.Event("host", $"surface start joins in-flight initiator={initiator}");
+            HostTrace.TraceStartup(() => $"surface start joins in-flight initiator={initiator}");
             return _surfaceTask;
         }
 
@@ -255,7 +255,7 @@ internal sealed class EngineConnection
             await _surfaceTask;
         }
 
-        HostTrace.Event("host", "hide-surface " + reason);
+        HostTrace.TraceNavigation(() => "hide-surface " + reason);
         if (!IsRunning)
         {
             return;
@@ -574,7 +574,7 @@ internal sealed class EngineConnection
         var progress = _progress;
         var entered = Stopwatch.GetTimestamp();
         long waitStarted = 0;
-        HostTrace.Event("host", $"surface requested initiator={initiator} hwnd={container}");
+        HostTrace.TraceStartup(() => $"surface requested initiator={initiator} hwnd={container}");
         try
         {
             await StartAsync();
@@ -727,6 +727,12 @@ internal sealed class EngineConnection
     private static void LogSurface(string? command, long elapsedMs, string outcome)
     {
         var which = command is null ? "" : $"command={command} ";
+        if (outcome == "success")
+        {
+            HostTrace.TraceStartup(() => $"surface {which}outcome={outcome} elapsedMs={elapsedMs}");
+            return;
+        }
+
         HostTrace.Event("host", $"surface {which}outcome={outcome} elapsedMs={elapsedMs}");
     }
 

@@ -141,7 +141,7 @@ internal fun StationPlaying(screen: AppScreen.StationDetail, presenter: WebRadio
  * @param onList Pressed from the List control. Returns to the originating list.
  * @param onPrevious Previous station in the loaded country list.
  * @param onNext Next station in the loaded country list.
- * @param muted True draws the speaker with a slash and remembers volume.
+ * @param muted True draws the speaker and sound arcs. False draws the outlined speaker with a slash.
  * @param onMute Toggles mute without stopping playback.
  * @param volume Application volume, 0 through 100.
  * @param onVolume Called with the new level while the slider is dragged.
@@ -385,7 +385,7 @@ private fun TrackCover(
             artwork.cancel()
             if (catalogLookup && artworkUrl.isBlank() && nowPlaying.isNotBlank()) {
                 val reason = catalogSkipReason(trackArtist, trackSong, nowPlaying)
-                if (reason != null) {
+                if (reason != null && avatarTraceLevel > 0) {
                     DesktopTrace.event("playback artwork", "result=absent reason=$reason source=catalog")
                 }
             }
@@ -426,12 +426,14 @@ internal fun decodeStationLogo(bytes: ByteArray, source: String = "directory", t
     if (timing) {
         ProfileSession.logos.decode(image != null, System.nanoTime() - started, null)
     }
-    if (trace && image == null) {
+    val artwork = source == "catalog" || source == "track"
+    val emit = trace && if (artwork) avatarTraceLevel > 0 else logoTraceLevel > 0
+    if (emit && image == null) {
         DesktopTrace.event(
             "playback logo",
             "result=decode source=$source kind=${logoKind(payload)} bytes=${payload.size}",
         )
-    } else if (trace) {
+    } else if (emit) {
         DesktopTrace.event("playback logo", "result=displayed source=$source bytes=${payload.size}")
     }
     return image
@@ -624,7 +626,7 @@ private fun MoreMark() {
 /**
  * Previous, mute, and next in one bordered row. Each cell calls its callback.
  *
- * @param muted True draws the muted speaker.
+ * @param muted True draws the speaker and sound arcs. False draws the outlined speaker with a slash.
  * @param onPrevious Previous station.
  * @param onMute Toggle mute.
  * @param onNext Next station.
@@ -728,10 +730,12 @@ private fun SkipMark(forward: Boolean, modifier: Modifier) {
 }
 
 /**
- * Speaker glyph. [muted] draws a slash instead of the sound arcs.
+ * Speaker glyph. The mark is the action the button will take.
+ * Muted playback draws the previous unmuted speaker and sound arcs.
+ * Unmuted playback outlines that same speaker body and draws a slash across it.
  *
  * @param muted True when playback is silenced.
- * @param modifier Icon bounds.
+ * @param modifier Icon bounds. The 36×28 dp transport slot.
  */
 @Composable
 private fun SpeakerMark(muted: Boolean, modifier: Modifier) {
@@ -752,40 +756,152 @@ private fun SpeakerMark(muted: Boolean, modifier: Modifier) {
             lineTo(baseLeft, baseBottom)
             close()
         }
-        drawPath(body, PlayingInk)
         val cy = size.height / 2f
         if (muted) {
-            drawLine(
-                PlayingInk,
-                Offset(mouthX + size.width * 0.12f, size.height * 0.18f),
-                Offset(size.width * 0.94f, size.height * 0.82f),
-                1.5.dp.toPx(),
-                StrokeCap.Round,
-            )
+            drawPath(body, PlayingInk)
+            val wave = Stroke(width = 1.35.dp.toPx(), cap = StrokeCap.Round)
+            val inner = size.width * 0.15f
+            val outer = size.width * 0.34f
+            /**
+             * One sound arc opening to the right, centered on the speaker mouth.
+             * The sweep is 84 degrees starting at -42 degrees.
+             *
+             * @param radius arc radius in pixels.
+             */
+            fun arc(radius: Float) {
+                drawArc(
+                    color = PlayingInk,
+                    startAngle = -42f,
+                    sweepAngle = 84f,
+                    useCenter = false,
+                    topLeft = Offset(mouthX - radius, cy - radius),
+                    size = Size(radius * 2f, radius * 2f),
+                    style = wave,
+                )
+            }
+            arc(inner)
+            arc(outer)
             return@Canvas
         }
-        val wave = Stroke(width = 1.35.dp.toPx(), cap = StrokeCap.Round)
-        val inner = size.width * 0.15f
-        val outer = size.width * 0.34f
-        /**
-         * One sound arc opening to the right, centered on the speaker mouth.
-         * The sweep is 84 degrees starting at -42 degrees.
-         *
-         * @param radius arc radius in pixels.
-         */
-        fun arc(radius: Float) {
-            drawArc(
-                color = PlayingInk,
-                startAngle = -42f,
-                sweepAngle = 84f,
-                useCenter = false,
-                topLeft = Offset(mouthX - radius, cy - radius),
-                size = Size(radius * 2f, radius * 2f),
-                style = wave,
-            )
+        // Same body as the filled speaker. The band is 1.5 dp thick inside that outline.
+        // The slash runs lower-left to upper-right and stops short of the band.
+        val strokeWidth = 1.5.dp.toPx()
+        val outer = arrayOf(
+            Offset(baseLeft, baseTop),
+            Offset(baseRight, baseTop),
+            Offset(mouthX, mouthTop),
+            Offset(mouthX, mouthBottom),
+            Offset(baseRight, baseBottom),
+            Offset(baseLeft, baseBottom),
+        )
+        val count = outer.size
+        var area = 0f
+        for (index in outer.indices) {
+            val next = outer[(index + 1) % count]
+            area += outer[index].x * next.y - next.x * outer[index].y
         }
-        arc(inner)
-        arc(outer)
+        val clockwise = area > 0f
+        val shifted = Array(count) { index ->
+            val start = outer[index]
+            val end = outer[(index + 1) % count]
+            val dx = end.x - start.x
+            val dy = end.y - start.y
+            val length = kotlin.math.sqrt(dx * dx + dy * dy).coerceAtLeast(0.001f)
+            val nx = if (clockwise) -dy / length else dy / length
+            val ny = if (clockwise) dx / length else -dx / length
+            Offset(start.x + nx * strokeWidth, start.y + ny * strokeWidth) to
+                Offset(end.x + nx * strokeWidth, end.y + ny * strokeWidth)
+        }
+        val inner = Array(count) { index ->
+            val previous = shifted[(index + count - 1) % count]
+            val current = shifted[index]
+            val dax = previous.second.x - previous.first.x
+            val day = previous.second.y - previous.first.y
+            val dbx = current.second.x - current.first.x
+            val dby = current.second.y - current.first.y
+            val denom = dax * dby - day * dbx
+            val t = ((current.first.x - previous.first.x) * dby - (current.first.y - previous.first.y) * dbx) / denom
+            Offset(previous.first.x + dax * t, previous.first.y + day * t)
+        }
+        val origin = Offset(size.width * (4.2f / 36f), size.height * (17.92f / 28f))
+        val aim = Offset(mouthX, size.height * (7.6f / 28f))
+        val slashDx = aim.x - origin.x
+        val slashDy = aim.y - origin.y
+        val slashLength = kotlin.math.sqrt(slashDx * slashDx + slashDy * slashDy).coerceAtLeast(0.001f)
+        val unitX = slashDx / slashLength
+        val unitY = slashDy / slashLength
+        fun distance(point: Offset): Float {
+            return (point.x - origin.x) * unitY - (point.y - origin.y) * unitX
+        }
+        val crossings = ArrayList<Float>(2)
+        for (index in outer.indices) {
+            val start = outer[index]
+            val end = outer[(index + 1) % count]
+            val from = distance(start)
+            val to = distance(end)
+            if (from == 0f || from * to < 0f) {
+                val t = if (from == to) 0f else from / (from - to)
+                if (t in -0.001f..1.001f) {
+                    val point = Offset(start.x + (end.x - start.x) * t, start.y + (end.y - start.y) * t)
+                    crossings.add((point.x - origin.x) * unitX + (point.y - origin.y) * unitY)
+                }
+            }
+        }
+        crossings.sort()
+        val extension = 1.75.dp.toPx()
+        val slashStart = Offset(
+            origin.x + unitX * (crossings.first() - extension),
+            origin.y + unitY * (crossings.first() - extension),
+        )
+        val slashEnd = Offset(
+            origin.x + unitX * (crossings.last() + extension),
+            origin.y + unitY * (crossings.last() + extension),
+        )
+        val limit = strokeWidth / 2f + 1.15.dp.toPx()
+        for (index in outer.indices) {
+            val start = outer[index]
+            val end = outer[(index + 1) % count]
+            val innerStart = inner[index]
+            val innerEnd = inner[(index + 1) % count]
+            val from = distance(start)
+            val to = distance(end)
+            val span = to - from
+            val kept = ArrayList<Pair<Float, Float>>(2)
+            if (kotlin.math.abs(span) < 0.001f) {
+                if (kotlin.math.abs(from) >= limit) {
+                    kept.add(0f to 1f)
+                }
+            } else {
+                val low = kotlin.math.min((limit - from) / span, (-limit - from) / span)
+                val high = kotlin.math.max((limit - from) / span, (-limit - from) / span)
+                if (low > 0f) {
+                    kept.add(0f to kotlin.math.min(1f, low))
+                }
+                if (high < 1f) {
+                    kept.add(kotlin.math.max(0f, high) to 1f)
+                }
+            }
+            val edgeDx = end.x - start.x
+            val edgeDy = end.y - start.y
+            val edgeLength = kotlin.math.sqrt(edgeDx * edgeDx + edgeDy * edgeDy)
+            for ((fromT, toT) in kept) {
+                if ((toT - fromT) * edgeLength < strokeWidth * 0.5f) {
+                    continue
+                }
+                fun cut(fromPoint: Offset, toPoint: Offset, t: Float): Offset {
+                    return Offset(fromPoint.x + (toPoint.x - fromPoint.x) * t, fromPoint.y + (toPoint.y - fromPoint.y) * t)
+                }
+                val band = Path().apply {
+                    moveTo(cut(start, end, fromT).x, cut(start, end, fromT).y)
+                    lineTo(cut(start, end, toT).x, cut(start, end, toT).y)
+                    lineTo(cut(innerStart, innerEnd, toT).x, cut(innerStart, innerEnd, toT).y)
+                    lineTo(cut(innerStart, innerEnd, fromT).x, cut(innerStart, innerEnd, fromT).y)
+                    close()
+                }
+                drawPath(band, PlayingInk)
+            }
+        }
+        drawLine(PlayingInk, slashStart, slashEnd, strokeWidth, StrokeCap.Round)
     }
 }
 

@@ -16,7 +16,7 @@
  */
 package com.screamingyellowfish.media.applet.desktop.playback
 
-import com.screamingyellowfish.media.applet.desktop.DesktopTrace
+import com.screamingyellowfish.media.applet.desktop.tracePlayback
 import com.screamingyellowfish.media.applet.desktop.icyStreamTitle
 import com.screamingyellowfish.media.applet.desktop.icyStreamUrl
 import com.screamingyellowfish.media.applet.desktop.radio.NetworkRetry
@@ -168,7 +168,7 @@ internal class IcyTrackWatch(
             if (!still(generation)) {
                 return
             }
-            DesktopTrace.event("playback icy", "attempt=${attempt + 1}/${NetworkRetry.MaxAttempts}")
+            tracePlayback("playback icy") { "attempt=${attempt + 1}/${NetworkRetry.MaxAttempts}" }
             val open = try {
                 URI(url).toURL().openConnection() as? HttpURLConnection
             } catch (ex: Exception) {
@@ -201,21 +201,20 @@ internal class IcyTrackWatch(
             try {
                 val interval = open.getHeaderField("icy-metaint")?.toIntOrNull()
                 if (interval == null || interval <= 0) {
-                    DesktopTrace.event(
-                        "playback icy",
-                        "result=no-metaint attempt=${attempt + 1}/${NetworkRetry.MaxAttempts}",
-                    )
+                    tracePlayback("playback icy") {
+                        "result=no-metaint attempt=${attempt + 1}/${NetworkRetry.MaxAttempts}"
+                    }
                     return
                 }
                 val input = open.inputStream
                 while (still(generation)) {
                     if (!discard(input, interval, generation)) {
-                        DesktopTrace.event("playback icy", "result=closed attempt=${attempt + 1}/${NetworkRetry.MaxAttempts}")
+                        tracePlayback("playback icy") { "result=closed attempt=${attempt + 1}/${NetworkRetry.MaxAttempts}" }
                         return
                     }
                     val length = input.read()
                     if (length < 0 || !still(generation)) {
-                        DesktopTrace.event("playback icy", "result=closed attempt=${attempt + 1}/${NetworkRetry.MaxAttempts}")
+                        tracePlayback("playback icy") { "result=closed attempt=${attempt + 1}/${NetworkRetry.MaxAttempts}" }
                         return
                     }
                     val size = length * 16
@@ -224,7 +223,7 @@ internal class IcyTrackWatch(
                     }
                     val bytes = ByteArray(size)
                     if (!readFully(input, bytes, generation)) {
-                        DesktopTrace.event("playback icy", "result=closed attempt=${attempt + 1}/${NetworkRetry.MaxAttempts}")
+                        tracePlayback("playback icy") { "result=closed attempt=${attempt + 1}/${NetworkRetry.MaxAttempts}" }
                         return
                     }
                     val block = bytes.toString(Charsets.UTF_8)
@@ -240,10 +239,9 @@ internal class IcyTrackWatch(
                         }
                     }
                     if (changed) {
-                        DesktopTrace.event(
-                            "playback icy",
-                            "result=updated artwork=${if (artwork.isBlank()) 0 else 1}",
-                        )
+                        tracePlayback("playback icy") {
+                            "result=updated artwork=${if (artwork.isBlank()) 0 else 1}"
+                        }
                         onTrack(generation, title, artwork)
                     }
                 }
@@ -286,16 +284,14 @@ internal class IcyTrackWatch(
             return false
         }
         if (attempt + 1 >= NetworkRetry.MaxAttempts) {
-            DesktopTrace.event(
-                "playback icy",
-                "result=failed attempts=${NetworkRetry.MaxAttempts} reason=$reason",
-            )
+            tracePlayback("playback icy") {
+                "result=failed attempts=${NetworkRetry.MaxAttempts} reason=$reason"
+            }
             return false
         }
-        DesktopTrace.event(
-            "playback icy",
-            "result=retry attempt=${attempt + 1}/${NetworkRetry.MaxAttempts} reason=$reason",
-        )
+        tracePlayback("playback icy") {
+            "result=retry attempt=${attempt + 1}/${NetworkRetry.MaxAttempts} reason=$reason"
+        }
         try {
             Thread.sleep(NetworkRetry.delayMs(attempt))
         } catch (_: InterruptedException) {

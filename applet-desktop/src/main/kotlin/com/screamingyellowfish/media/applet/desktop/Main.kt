@@ -35,16 +35,15 @@ fun main(args: Array<String>) {
         DesktopTrace.progress("main-entered")
         DesktopTrace.start(session, attempt)
         ProfileSession.start(session)
-        DesktopTrace.event(
-            "main after DesktopTrace.start",
-            "jvmMainToTraceStartMs=${(System.nanoTime() - jvmMainNs) / 1_000_000L} diagnostics=stderr-host",
-        )
+        traceStartup("main after DesktopTrace.start") {
+            "jvmMainToTraceStartMs=${(System.nanoTime() - jvmMainNs) / 1_000_000L} diagnostics=stderr-host"
+        }
         try {
             DesktopRuntime.run()
         } finally {
             ProfileSession.finish()
         }
-        DesktopTrace.event("main returning after protocol loop")
+        traceStartup("main returning after protocol loop")
         return
     }
 

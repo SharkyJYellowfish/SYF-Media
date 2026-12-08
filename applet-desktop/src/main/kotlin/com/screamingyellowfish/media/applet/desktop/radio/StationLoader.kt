@@ -25,6 +25,7 @@
  */
 package com.screamingyellowfish.media.applet.desktop.radio
 
+import com.screamingyellowfish.media.applet.desktop.directoryTraceLevel
 import com.screamingyellowfish.media.engine.StationCatalog
 import com.screamingyellowfish.media.engine.StationDirectory
 import java.util.concurrent.CancellationException
@@ -59,6 +60,17 @@ internal class StationLoader(
      */
     private val onUi: (Runnable) -> Unit,
 ) {
+    /**
+     * Forwards [name] to [trace]. [detail] runs only when [directoryTraceLevel] is positive,
+     * or when [name] is the terminal directory failure.
+     */
+    private inline fun traced(name: String, detail: () -> String) {
+        if (directoryTraceLevel <= 0 && name != "directory terminal failure") {
+            return
+        }
+        trace(name, detail())
+    }
+
     /**
      * Two daemon workers, each named `station-directory`. Created with the loader and not shut down
      * by any method in this class. [runBatches] is the only task submitted.
@@ -104,7 +116,7 @@ internal class StationLoader(
         val previous = activeCountry
         if (previous != null && previous != countryCode) {
             catalog.abandon(previous)
-            trace("directory country change", "from=$previous to=$countryCode")
+            traced("directory country change") { "from=$previous to=$countryCode" }
         }
         activeCountry = countryCode
         val before = catalog.snapshot(countryCode)
@@ -120,17 +132,15 @@ internal class StationLoader(
         if (work == null) {
             if (recover) {
                 val snap = catalog.snapshot(countryCode)
-                trace(
-                    "directory operation skipped",
-                    "country=$countryCode retry=$retry status=${snap.status} inFlight=${snap.inFlight}",
-                )
+                traced("directory operation skipped") {
+                    "country=$countryCode retry=$retry status=${snap.status} inFlight=${snap.inFlight}"
+                }
             }
             return
         }
-        trace(
-            "directory operation",
-            "country=$countryCode retry=$retry recover=$recover generation=${work.generation} offset=${work.offset}",
-        )
+        traced("directory operation") {
+            "country=$countryCode retry=$retry recover=$recover generation=${work.generation} offset=${work.offset}"
+        }
         // A new generation supersedes the previous token. The old worker observes token.get()
         // or the interrupt. Null catalog work above returns before this point, so it does not cancel.
         cancelFlag.set(true)
@@ -170,16 +180,14 @@ internal class StationLoader(
             val current = work ?: return
             if (token.get()) {
                 catalog.releaseCancelled(current.generation, current.countryCode)
-                trace(
-                    "directory cancelled",
-                    "country=${current.countryCode} generation=${current.generation} batch=${current.batchNumber}",
-                )
+                traced("directory cancelled") {
+                    "country=${current.countryCode} generation=${current.generation} batch=${current.batchNumber}"
+                }
                 return
             }
-            trace(
-                "directory batch start",
-                "country=${current.countryCode} generation=${current.generation} batch=${current.batchNumber} offset=${current.offset} limit=${current.limit}",
-            )
+            traced("directory batch start") {
+                "country=${current.countryCode} generation=${current.generation} batch=${current.batchNumber} offset=${current.offset} limit=${current.limit}"
+            }
             val started = System.nanoTime()
             try {
                 val result = directory.fetchPage(current.countryCode, current.offset, current.limit) { token.get() }
@@ -192,24 +200,19 @@ internal class StationLoader(
                     current.limit,
                 )
                 if (!applied.applied) {
-                    trace(
-                        "directory cancelled",
-                        "country=${current.countryCode} generation=${current.generation} batch=${current.batchNumber} stale=true",
-                    )
+                    traced("directory cancelled") {
+                        "country=${current.countryCode} generation=${current.generation} batch=${current.batchNumber} stale=true"
+                    }
                     return
                 }
-                trace(
-                    "directory batch result",
-                    "country=${current.countryCode} generation=${current.generation} batch=${current.batchNumber} host=${result.server} raw=${applied.rawCount} added=${applied.addedUnique} total=${applied.total} firstPublished=${applied.firstBatchPublished} complete=${applied.complete} durationMs=$durationMs",
-                )
+                traced("directory batch result") {
+                    "country=${current.countryCode} generation=${current.generation} batch=${current.batchNumber} host=${result.server} raw=${applied.rawCount} added=${applied.addedUnique} total=${applied.total} firstPublished=${applied.firstBatchPublished} complete=${applied.complete} durationMs=$durationMs"
+                }
                 if (applied.firstBatchPublished) {
-                    trace(
-                        "directory first batch published",
-                        "country=${current.countryCode} total=${applied.total}",
-                    )
+                    traced("directory first batch published") { "country=${current.countryCode} total=${applied.total}" }
                 }
                 if (applied.complete) {
-                    trace("directory complete", "country=${current.countryCode} total=${applied.total}")
+                    traced("directory complete") { "country=${current.countryCode} total=${applied.total}" }
                     onUi { }
                     return
                 }
@@ -218,28 +221,25 @@ internal class StationLoader(
             } catch (_: CancellationException) {
                 catalog.releaseCancelled(current.generation, current.countryCode)
                 val durationMs = (System.nanoTime() - started) / 1_000_000L
-                trace(
-                    "directory cancelled",
-                    "country=${current.countryCode} generation=${current.generation} batch=${current.batchNumber} durationMs=$durationMs",
-                )
+                traced("directory cancelled") {
+                    "country=${current.countryCode} generation=${current.generation} batch=${current.batchNumber} durationMs=$durationMs"
+                }
                 return
             } catch (ex: Exception) {
                 onUi {
                     if (catalog.wasStale(current.generation, current.countryCode)) {
-                        trace(
-                            "directory cancelled",
-                            "country=${current.countryCode} generation=${current.generation} stale=true",
-                        )
+                        traced("directory cancelled") {
+                            "country=${current.countryCode} generation=${current.generation} stale=true"
+                        }
                     } else {
                         catalog.applyFailure(
                             current.generation,
                             current.countryCode,
                             DirectoryUnreachable,
                         )
-                        trace(
-                            "directory terminal failure",
-                            "country=${current.countryCode} generation=${current.generation} batch=${current.batchNumber} ${RadioBrowserDirectory.safe(ex)}",
-                        )
+                        traced("directory terminal failure") {
+                            "country=${current.countryCode} generation=${current.generation} batch=${current.batchNumber} ${RadioBrowserDirectory.safe(ex)}"
+                        }
                     }
                 }
                 return

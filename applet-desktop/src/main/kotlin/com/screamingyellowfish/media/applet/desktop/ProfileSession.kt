@@ -508,7 +508,7 @@ internal object ProfileSession {
             return
         }
         log?.publish(metaLine(file))
-        DesktopTrace.event("profile output", "applet=$file")
+        traceStartup("profile output") { "applet=$file" }
         val pool = Executors.newSingleThreadScheduledExecutor { runnable ->
             Thread(runnable, "syf-profile").apply { isDaemon = true }
         }

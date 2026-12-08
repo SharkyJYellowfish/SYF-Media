@@ -18,6 +18,12 @@ import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicReference
 
 /**
+ * Station-logo trace gate. 0 emits nothing. Any positive value emits the existing
+ * list-logo and playback-logo lines. Album artwork reads [avatarTraceLevel] instead.
+ */
+internal var logoTraceLevel: Int = 0
+
+/**
  * Identity passed to logo resolution and, by reuse, to track artwork.
  * A station logo uses these fields as named. A direct cover puts the image URL
  * in [faviconUrl] and `verified` in [homepage]. A catalog search puts the artist
@@ -158,9 +164,11 @@ internal fun resolveStationLogo(
     }
     val homepage = request.homepage.trim()
     if (homepage.isEmpty()) {
-        val reason = if (favicon.isEmpty()) "no-url" else "no-homepage"
-        val source = if (favicon.isEmpty()) "none" else "site-icon"
-        DesktopTrace.event("playback logo", "result=missing source=$source reason=$reason")
+        if (logoTraceLevel > 0) {
+            val reason = if (favicon.isEmpty()) "no-url" else "no-homepage"
+            val source = if (favicon.isEmpty()) "none" else "site-icon"
+            DesktopTrace.event("playback logo", "result=missing source=$source reason=$reason")
+        }
         return null
     }
     val page = fetchReady(homepage, fetch, cancelled, pause) ?: return null
@@ -179,7 +187,9 @@ internal fun resolveStationLogo(
     val html = page.bytes.toString(Charsets.UTF_8)
     val host = runCatching { URI(page.finalUrl).host }.getOrNull().orEmpty()
     if (!siteIdentifiesStation(request.name, host, html)) {
-        DesktopTrace.event("playback logo", "result=unrelated-site")
+        if (logoTraceLevel > 0) {
+            DesktopTrace.event("playback logo", "result=unrelated-site")
+        }
         return null
     }
     val base = runCatching { URI(page.finalUrl) }.getOrNull() ?: return null
@@ -321,10 +331,12 @@ private fun stepHomepage(
 ): ListLogoStep {
     val homepage = request.homepage.trim()
     if (homepage.isEmpty()) {
-        val favicon = request.faviconUrl.trim()
-        val reason = if (favicon.isEmpty()) "no-url" else "no-homepage"
-        val source = if (favicon.isEmpty()) "none" else "site-icon"
-        DesktopTrace.event("playback logo", "result=missing source=$source reason=$reason")
+        if (logoTraceLevel > 0) {
+            val favicon = request.faviconUrl.trim()
+            val reason = if (favicon.isEmpty()) "no-url" else "no-homepage"
+            val source = if (favicon.isEmpty()) "none" else "site-icon"
+            DesktopTrace.event("playback logo", "result=missing source=$source reason=$reason")
+        }
         return ListLogoStep.Done(null)
     }
     return oneLogoAttempt(cursor, homepage, "logo", fetch, cancelled, jobLabel) { page ->
@@ -343,7 +355,9 @@ private fun stepHomepage(
         val html = page.bytes.toString(Charsets.UTF_8)
         val host = runCatching { URI(page.finalUrl).host }.getOrNull().orEmpty()
         if (!siteIdentifiesStation(request.name, host, html)) {
-            DesktopTrace.event("playback logo", "result=unrelated-site")
+            if (logoTraceLevel > 0) {
+                DesktopTrace.event("playback logo", "result=unrelated-site")
+            }
             return@oneLogoAttempt ListLogoStep.Done(null)
         }
         val base = runCatching { URI(page.finalUrl) }.getOrNull()
@@ -466,10 +480,12 @@ private fun oneLogoAttempt(
         return ListLogoStep.Done(null)
     }
     val index = cursor.attempt
-    DesktopTrace.event(
-        "list logo",
-        "attempt start job=$jobLabel attempt=${index + 1} source=$source",
-    )
+    if (logoTraceLevel > 0) {
+        DesktopTrace.event(
+            "list logo",
+            "attempt start job=$jobLabel attempt=${index + 1} source=$source",
+        )
+    }
     val result = if (!ProfileSession.enabled) {
         fetch(url, cancelled)
     } else {
@@ -479,11 +495,13 @@ private fun oneLogoAttempt(
         return ListLogoStep.Done(null)
     }
     val retry = result.transient && index + 1 < NetworkRetry.MaxAttempts
-    val reason = result.error.ifBlank { "status=${result.status}" }
-    DesktopTrace.event(
-        "playback logo",
-        "attempt=${index + 1}/${NetworkRetry.MaxAttempts} source=$source retry=$retry reason=$reason",
-    )
+    if (logoTraceLevel > 0) {
+        val reason = result.error.ifBlank { "status=${result.status}" }
+        DesktopTrace.event(
+            "playback logo",
+            "attempt=${index + 1}/${NetworkRetry.MaxAttempts} source=$source retry=$retry reason=$reason",
+        )
+    }
     if (!retry) {
         return accept(result)
     }
@@ -632,6 +650,17 @@ internal fun embeddedPng(bytes: ByteArray): ByteArray? {
 }
 
 /**
+ * Logs `result=rejected-scheme`. Catalog fetches use [CATALOG_USER_AGENT] and follow
+ * [avatarTraceLevel]. Station-logo fetches follow [logoTraceLevel].
+ */
+private fun traceRejectedScheme(userAgent: String) {
+    val artwork = userAgent == CATALOG_USER_AGENT
+    if (if (artwork) avatarTraceLevel > 0 else logoTraceLevel > 0) {
+        DesktopTrace.event("playback logo", "result=rejected-scheme")
+    }
+}
+
+/**
  * One GET, following at most [MAX_LOGO_REDIRECTS] of 301, 302, 303, 307, and 308
  * inside this call. Redirects do not each spend an attempt in [fetchWithAttempts].
  * `instanceFollowRedirects` is false. Connect and read timeouts are [LOGO_TIMEOUT_MS].
@@ -667,7 +696,7 @@ internal fun httpFetch(
     var current = url.trim()
     val scheme = current.substringBefore(':', missingDelimiterValue = "").lowercase()
     if (scheme != "http" && scheme != "https") {
-        DesktopTrace.event("playback logo", "result=rejected-scheme")
+        traceRejectedScheme(userAgent)
         return LogoFetch(0, "", ByteArray(0), current, false, "rejected-scheme")
     }
     var redirects = 0
@@ -688,7 +717,7 @@ internal fun httpFetch(
                 val location = connection.getHeaderField("Location").orEmpty()
                 val next = absoluteHttp(URI(current), location)
                 if (next == null) {
-                    DesktopTrace.event("playback logo", "result=rejected-scheme")
+                    traceRejectedScheme(userAgent)
                     return LogoFetch(status, "", ByteArray(0), current, false, "rejected-scheme")
                 }
                 current = next
@@ -876,17 +905,21 @@ internal fun resolveTrackArtwork(
     val fetched = artworkFetch(trimmed, fetch, cancelled, pause) ?: return null
     val image = logoImageBytes(fetched)
     if (image == null) {
-        DesktopTrace.event(
-            "playback artwork",
-            "result=unusable status=${fetched.status} type=${fetched.contentType.ifBlank { "unknown" }}",
-        )
+        if (avatarTraceLevel > 0) {
+            DesktopTrace.event(
+                "playback artwork",
+                "result=unusable status=${fetched.status} type=${fetched.contentType.ifBlank { "unknown" }}",
+            )
+        }
         return null
     }
     if (cancelled()) {
         return null
     }
     cache.write(key, key, image)
-    DesktopTrace.event("playback artwork", "result=displayed bytes=${image.size}")
+    if (avatarTraceLevel > 0) {
+        DesktopTrace.event("playback artwork", "result=displayed bytes=${image.size}")
+    }
     return image
 }
 
@@ -1035,11 +1068,14 @@ private fun fetchWithAttempts(
             return null
         }
         val retry = result.transient && attempt + 1 < NetworkRetry.MaxAttempts
-        val reason = result.error.ifBlank { "status=${result.status}" }
-        DesktopTrace.event(
-            "playback $operation",
-            "attempt=${attempt + 1}/${NetworkRetry.MaxAttempts} source=$source retry=$retry reason=$reason",
-        )
+        val traced = if (operation == "artwork") avatarTraceLevel > 0 else logoTraceLevel > 0
+        if (traced) {
+            val reason = result.error.ifBlank { "status=${result.status}" }
+            DesktopTrace.event(
+                "playback $operation",
+                "attempt=${attempt + 1}/${NetworkRetry.MaxAttempts} source=$source retry=$retry reason=$reason",
+            )
+        }
         if (!retry) {
             return result
         }
@@ -1069,6 +1105,9 @@ private fun fetchWithAttempts(
  * @param source Appended as `source=` on the line that is logged.
  */
 private fun traceFetchFailure(result: LogoFetch, source: String) {
+    if (logoTraceLevel <= 0) {
+        return
+    }
     val detail = when {
         result.error == "too-large" -> "result=too-large source=$source"
         result.error == "empty" -> "result=empty source=$source"

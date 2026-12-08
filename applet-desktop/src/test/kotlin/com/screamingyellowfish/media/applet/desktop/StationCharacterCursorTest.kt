@@ -178,20 +178,129 @@ class StationCharacterCursorTest {
     }
 
     /**
-     * The first wait inside [repeatCharacterHold] is [STATION_CHARACTER_REPEAT_MS].
-     * The test await cancels on that first wait, so only one interval is recorded.
+     * A quick release keeps the one character from the press. The repeat loop's first
+     * wait is [STATION_CHARACTER_HOLD_DELAY_MS], and that wait is cancelled before a second step.
+     *
+     * @throws AssertionError when a repeat step runs or the jump is not the first letter.
      */
     @Test
-    fun repeatIntervalIsTwoHundredMilliseconds() = runBlocking {
+    fun quickTapAdvancesOneCharacterAndDoesNotRepeatBeforeTheHoldDelay() = runBlocking {
+        val cursor = StationCharacterCursor()
+        cursor.replaceStations(listOf("# Hits", "Alpha", "Beta"))
         val waits = mutableListOf<Long>()
-        val job = launch {
+        var repeats = 0
+        val jumps = mutableListOf<Int>()
+        runCharacterArrow(
+            cursor,
+            direction = 1,
+            repeats = { step ->
+                repeatCharacterHold(await = { millis ->
+                    waits += millis
+                    suspendCancellableCoroutine<Unit> { }
+                }) {
+                    repeats += 1
+                    step()
+                }
+            },
+            awaitRelease = {
+                while (waits.isEmpty()) {
+                    yield()
+                }
+                true
+            },
+            jump = { jumps += it },
+        )
+        assertEquals(listOf(STATION_CHARACTER_HOLD_DELAY_MS), waits)
+        assertEquals(0, repeats)
+        assertEquals("A", cursor.glyph)
+        assertEquals(listOf(1), jumps)
+    }
+
+    /**
+     * The first repeated step waits [STATION_CHARACTER_HOLD_DELAY_MS].
+     * Each step after that waits [STATION_CHARACTER_REPEAT_MS].
+     * Cancelling on the initial wait performs no repeated step.
+     * Cancelling on a later wait keeps the steps that already ran.
+     *
+     * @throws AssertionError when a wait is the wrong length or a cancelled delay still steps.
+     */
+    @Test
+    fun holdRepeatsAfterOneSecondThenEveryTwoHundredMilliseconds() = runBlocking {
+        val initialWaits = mutableListOf<Long>()
+        var initialTicks = 0
+        try {
+            repeatCharacterHold(await = { millis ->
+                initialWaits += millis
+                throw CancellationException("initial")
+            }) {
+                initialTicks += 1
+            }
+        } catch (_: CancellationException) {
+        }
+        assertEquals(listOf(STATION_CHARACTER_HOLD_DELAY_MS), initialWaits)
+        assertEquals(0, initialTicks)
+
+        val waits = mutableListOf<Long>()
+        var ticks = 0
+        try {
             repeatCharacterHold(await = { millis ->
                 waits += millis
-                throw CancellationException()
-            }) { }
+                if (waits.size == 4) throw CancellationException("repeating")
+            }) {
+                ticks += 1
+            }
+        } catch (_: CancellationException) {
         }
-        job.join()
-        assertEquals(listOf(STATION_CHARACTER_REPEAT_MS), waits)
+        assertEquals(
+            listOf(
+                STATION_CHARACTER_HOLD_DELAY_MS,
+                STATION_CHARACTER_REPEAT_MS,
+                STATION_CHARACTER_REPEAT_MS,
+                STATION_CHARACTER_REPEAT_MS,
+            ),
+            waits,
+        )
+        assertEquals(3, ticks)
+    }
+
+    /**
+     * Two repeated steps after the hold delay, then a release, land on the last key.
+     * The press supplies the first step. The list does not move inside the repeat loop.
+     *
+     * @throws AssertionError when the glyph or the landing index skips a key.
+     */
+    @Test
+    fun releaseAfterRepeatedAdvancementLandsOnTheSteppedCharacter() = runBlocking {
+        val cursor = StationCharacterCursor()
+        cursor.replaceStations(listOf("# Hits", "Alpha", "Beta"))
+        val waits = mutableListOf<Long>()
+        val ready = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val jumps = mutableListOf<Int>()
+        runCharacterArrow(
+            cursor,
+            direction = 1,
+            repeats = { step ->
+                var steps = 0
+                repeatCharacterHold(await = {
+                    if (steps >= 2) {
+                        ready.complete(Unit)
+                        suspendCancellableCoroutine<Unit> { }
+                    }
+                    waits += it
+                }) {
+                    step()
+                    steps += 1
+                }
+            },
+            awaitRelease = {
+                ready.await()
+                true
+            },
+            jump = { jumps += it },
+        )
+        assertEquals(listOf(STATION_CHARACTER_HOLD_DELAY_MS, STATION_CHARACTER_REPEAT_MS), waits)
+        assertEquals("B", cursor.glyph)
+        assertEquals(listOf(2), jumps)
     }
 
     /**
@@ -218,6 +327,48 @@ class StationCharacterCursorTest {
         job.cancelAndJoin()
         assertTrue(jumps.isEmpty())
         assertFalse(cursor.held)
+    }
+
+    /**
+     * Cancelling during the initial wait, and cancelling after two repeated steps, records no landing.
+     *
+     * @throws AssertionError when a cancelled hold still returns a station index or keeps the pointer held.
+     */
+    @Test
+    fun cancellationDuringTheInitialDelayAndDuringRepetitionDoesNotJump() = runBlocking {
+        suspend fun cancelAfter(afterSteps: Int) {
+            val cursor = StationCharacterCursor()
+            cursor.replaceStations(listOf("# Hits", "Alpha", "Beta", "Canada"))
+            val jumps = mutableListOf<Int>()
+            val parked = kotlinx.coroutines.CompletableDeferred<Unit>()
+            var steps = 0
+            val job = launch {
+                runCharacterArrow(
+                    cursor,
+                    direction = 1,
+                    repeats = { step ->
+                        repeatCharacterHold(await = {
+                            if (steps >= afterSteps) {
+                                if (!parked.isCompleted) parked.complete(Unit)
+                                suspendCancellableCoroutine<Unit> { }
+                            }
+                        }) {
+                            step()
+                            steps += 1
+                        }
+                    },
+                    awaitRelease = { suspendCancellableCoroutine { } },
+                    jump = { jumps += it },
+                )
+            }
+            parked.await()
+            job.cancelAndJoin()
+            assertTrue(jumps.isEmpty())
+            assertFalse(cursor.held)
+            assertEquals(afterSteps, steps)
+        }
+        cancelAfter(0)
+        cancelAfter(2)
     }
 
     /**

@@ -5,6 +5,7 @@
 package com.screamingyellowfish.media.applet.desktop
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -417,6 +418,8 @@ class StationListLogoSchedulerTest {
             onUi = { it.run() },
             maxInFlight = 1,
         )
+        val previousLevel = logoTraceLevel
+        logoTraceLevel = 1
         val previous = System.err
         val captured = java.io.ByteArrayOutputStream()
         System.setErr(java.io.PrintStream(captured))
@@ -425,6 +428,7 @@ class StationListLogoSchedulerTest {
             loader.endVisit()
         } finally {
             System.setErr(previous)
+            logoTraceLevel = previousLevel
         }
         val text = captured.toString(Charsets.UTF_8)
         assertTrue(text.contains("visit start"))
@@ -679,6 +683,64 @@ class StationListLogoSchedulerTest {
                 throw AssertionError("logo queue did not drain")
             }
         }
+    }
+
+    /**
+     * Album artwork and station logos follow separate source variables.
+     *
+     * Each of the four level pairs decodes a catalog image and a directory image,
+     * rejects one catalog scheme and one logo scheme, and opens a list visit.
+     * A disabled family contributes no line. An enabled family contributes its own.
+     *
+     * @throws AssertionError When a disabled family appears or an enabled family is missing.
+     */
+    @Test
+    fun avatarAndLogoTraceLevelsAreIndependent() {
+        fun capture(avatar: Int, logo: Int): String {
+            val previousAvatar = avatarTraceLevel
+            val previousLogo = logoTraceLevel
+            avatarTraceLevel = avatar
+            logoTraceLevel = logo
+            val previous = System.err
+            val captured = java.io.ByteArrayOutputStream()
+            System.setErr(java.io.PrintStream(captured))
+            try {
+                decodeStationLogo(byteArrayOf(0), "catalog")
+                decodeStationLogo(byteArrayOf(0), "directory")
+                httpFetch("ftp://example.invalid/cover", { false }, null, userAgent = CATALOG_USER_AGENT)
+                httpFetch("ftp://example.invalid/logo", { false }, null)
+                val loader = StationListLogoLoader(
+                    resolve = { _, _, _ -> null },
+                    decode = { _, _ -> null },
+                    executor = Executor { },
+                    onUi = { },
+                    maxInFlight = 1,
+                )
+                loader.syncVisit("US", listOf(logo("station", "http://example.invalid/secret")))
+                loader.endVisit()
+            } finally {
+                System.setErr(previous)
+                avatarTraceLevel = previousAvatar
+                logoTraceLevel = previousLogo
+            }
+            return captured.toString(Charsets.UTF_8)
+        }
+        fun assertPair(text: String, artwork: Boolean, logos: Boolean) {
+            assertEquals(artwork, text.contains("source=catalog"))
+            assertEquals(logos, text.contains("source=directory"))
+            assertEquals(logos, text.contains("list logo"))
+            assertEquals(logos, text.contains("visit start"))
+            val schemes = text.split("result=rejected-scheme").size - 1
+            val expectedSchemes = (if (artwork) 1 else 0) + (if (logos) 1 else 0)
+            assertEquals(expectedSchemes, schemes)
+            if (!artwork && !logos) {
+                assertFalse(text.contains("playback logo"))
+            }
+        }
+        assertPair(capture(0, 0), artwork = false, logos = false)
+        assertPair(capture(1, 0), artwork = true, logos = false)
+        assertPair(capture(0, 1), artwork = false, logos = true)
+        assertPair(capture(1, 1), artwork = true, logos = true)
     }
 
     /**

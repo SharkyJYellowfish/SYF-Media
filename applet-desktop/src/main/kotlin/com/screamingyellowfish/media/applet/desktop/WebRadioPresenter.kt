@@ -124,10 +124,9 @@ internal class WebRadioPresenter(
             detail != null &&
             playback.status is PlaybackStatus.Playing &&
             playback.stationId == detail.stationUuid
-        DesktopTrace.event(
-            "navigation select",
-            "id=$itemId success=${result.success} resumed=$resumed ${result.message}",
-        )
+        traceNavigation("navigation select", failed = !result.success) {
+            "id=$itemId success=${result.success} resumed=$resumed ${result.message}"
+        }
         screen = result.screen
         ProfileSession.mark("screen", result.screen.javaClass.simpleName ?: "screen")
         if (result.success && detail != null && !resumed) {
@@ -148,7 +147,7 @@ internal class WebRadioPresenter(
      * Online radio Back. Hides the surface and leaves this JVM and its screen in place.
      */
     fun returnToSource() {
-        DesktopTrace.event("navigation back", "target=wpf-source")
+        traceNavigation("navigation back") { "target=wpf-source" }
         DesktopRuntime.requestHide()
     }
 
@@ -162,7 +161,7 @@ internal class WebRadioPresenter(
     fun back() {
         clearListReturn()
         val result = engine.back()
-        DesktopTrace.event("navigation back", "success=${result.success}")
+        traceNavigation("navigation back", failed = !result.success) { "success=${result.success}" }
         ProfileSession.mark("screen", "back")
         screen = result.screen
         armPlayingCountryReturn()
@@ -195,7 +194,7 @@ internal class WebRadioPresenter(
         } else {
             clearListReturn()
         }
-        DesktopTrace.event("navigation list", "success=${result.success}")
+        traceNavigation("navigation list", failed = !result.success) { "success=${result.success}" }
         screen = result.screen
         ProfileSession.mark("screen", result.screen.javaClass.simpleName ?: "screen")
         refreshStations()
@@ -334,7 +333,7 @@ internal class WebRadioPresenter(
         // A hosted start can still be on the Source tiles. Online radio opens Web Radio from there.
         if (current is AppScreen.Tiles && current.title == "Source") {
             val result = engine.select("web-radio")
-            DesktopTrace.event("navigation select", "id=web-radio success=${result.success}")
+            traceNavigation("navigation select", failed = !result.success) { "id=web-radio success=${result.success}" }
             screen = result.screen
             return
         }
@@ -407,7 +406,7 @@ internal class WebRadioPresenter(
         if (!result.success) {
             return
         }
-        DesktopTrace.event("navigation list-idle", "station=$uuid")
+        traceNavigation("navigation list-idle") { "station=$uuid" }
         screen = result.screen
         refreshStations()
         syncListIdle()

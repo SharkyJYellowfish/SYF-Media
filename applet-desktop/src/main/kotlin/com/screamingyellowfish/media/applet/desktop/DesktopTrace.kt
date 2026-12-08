@@ -44,6 +44,9 @@ internal object DesktopTrace {
         sessionId = session.ifBlank { "0" }
         attemptId = attempt
         startNs = System.nanoTime()
+        if (startupTraceLevel <= 0) {
+            return
+        }
         val pid = ProcessHandle.current().pid()
         emit("main entered pid=$pid tracePipeline=stderr-host")
     }
@@ -73,10 +76,14 @@ internal object DesktopTrace {
      *
      * @param name span name. The lines are `"$name start"` and `"$name end"`.
      * @param extra text appended to both lines. Empty adds nothing.
+     * @param trace false runs [block] and writes neither line. Startup spans pass [startupTraceLevel].
      * @param block work to time.
      * @return the result of [block].
      */
-    inline fun <T> span(name: String, extra: String = "", block: () -> T): T {
+    inline fun <T> span(name: String, extra: String = "", trace: Boolean = true, block: () -> T): T {
+        if (!trace) {
+            return block()
+        }
         val t0 = System.nanoTime()
         event("$name start", extra)
         try {
@@ -118,9 +125,15 @@ internal object DesktopTrace {
      * @param ok value the caller treats as success.
      * @param extra further detail. Empty omits it.
      */
-    fun win32(name: String, ok: Boolean, extra: String = "") {
+    inline fun win32(name: String, ok: Boolean, extra: () -> String = { "" }) {
+        // ShowWindow's Boolean is the previous visibility, not a failure.
+        val failure = !ok && name != "ShowWindow"
+        if (!failure && startupTraceLevel <= 0) {
+            return
+        }
         val error = Kernel32.INSTANCE.GetLastError()
-        event(name, "ok=$ok lastError=$error${if (extra.isEmpty()) "" else " $extra"}")
+        val detail = extra()
+        event(name, "ok=$ok lastError=$error${if (detail.isEmpty()) "" else " $detail"}")
     }
 
     /**
@@ -139,6 +152,9 @@ internal object DesktopTrace {
      * Does nothing when [start] has not run, or when this event was already written. The flag stays set across [start] and [shutdown].
      */
     fun onFirstDraw() {
+        if (startupTraceLevel <= 0) {
+            return
+        }
         if (startNs == 0L || !firstDrawLogged.compareAndSet(false, true)) {
             return
         }
@@ -153,6 +169,9 @@ internal object DesktopTrace {
      * @param count row count printed as `count=`.
      */
     fun onFirstStationRows(countryCode: String, count: Int) {
+        if (startupTraceLevel <= 0) {
+            return
+        }
         if (!firstStationRowsLogged.compareAndSet(false, true)) {
             return
         }

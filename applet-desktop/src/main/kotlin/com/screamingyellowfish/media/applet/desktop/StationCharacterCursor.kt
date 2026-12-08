@@ -11,7 +11,13 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
-/** Five character changes per second while an arrow is held. [repeatCharacterHold] waits this long between steps. */
+/**
+ * Time the pointer must stay down before the second character step.
+ * [StationCharacterCursor.press] still moves one character immediately.
+ */
+internal const val STATION_CHARACTER_HOLD_DELAY_MS = 1000L
+
+/** Five character changes per second after [STATION_CHARACTER_HOLD_DELAY_MS]. */
 internal const val STATION_CHARACTER_REPEAT_MS = 200L
 
 /**
@@ -221,8 +227,13 @@ internal class StationCharacterCursor {
      * An engaged key that is still present stays selected.
      *
      * @param next station names in list order.
+     * @param openingKey Chooses the key before the user engages. The station list
+     * passes [initialJumpKey]. The country grid passes the first visible country's key.
      */
-    fun replaceStations(next: List<String>) {
+    fun replaceStations(
+        next: List<String>,
+        openingKey: (List<StationJumpKey>) -> StationJumpKey? = ::initialJumpKey,
+    ) {
         if (next == names) return
         names = next
         sequence = stationJumpSequence(next)
@@ -233,7 +244,7 @@ internal class StationCharacterCursor {
             !engaged -> {
                 followingVisible = false
                 pinned = false
-                select(initialJumpKey(sequence))
+                select(openingKey(sequence))
             }
             current != null && current !in sequence -> select(nearest(sequence, current))
         }
@@ -297,6 +308,10 @@ internal class StationCharacterCursor {
      * @param visibleOffset pixel offset of that row.
      * @param rowHeightPx row height in pixels, passed through when [toEnd] is true.
      * @param viewportPx viewport height in pixels, passed through when [toEnd] is true.
+     * @param target Scroll to apply. Null uses the single-column station edge.
+     * The country grid passes [gridBottomScroll] or the top position.
+     * @param alreadyThere When set, replaces the station-list alignment check.
+     * The country grid passes its own edge check because a two-column row is not one list index.
      * @return the scroll to apply, or null when the list is empty or that alignment is already showing.
      */
     fun beginEdge(
@@ -305,19 +320,21 @@ internal class StationCharacterCursor {
         visibleOffset: Int,
         rowHeightPx: Int,
         viewportPx: Int,
+        target: StationListScroll? = null,
+        alreadyThere: Boolean? = null,
     ): StationListScroll? {
         if (names.isEmpty()) return null
-        val target = if (toEnd) {
+        val edge = target ?: if (toEnd) {
             bottomEdgeScroll(names.size, rowHeightPx, viewportPx)
         } else {
             StationListScroll(0, 0)
         }
-        val alreadyThere = if (toEnd) {
-            visibleIndex == target.index && visibleOffset == target.offset
+        val atEdge = alreadyThere ?: if (toEnd) {
+            visibleIndex == edge.index && visibleOffset == edge.offset
         } else {
             visibleIndex <= 0 && visibleOffset == 0
         }
-        if (alreadyThere) return null
+        if (atEdge) return null
         savedSelected = selected
         savedFollowing = followingVisible
         edgeArmed = true
@@ -326,8 +343,8 @@ internal class StationCharacterCursor {
         followingVisible = true
         pinned = false
         held = true
-        select(names.getOrNull(target.index)?.let(::stationJumpKey))
-        return target
+        select(names.getOrNull(edge.index)?.let(::stationJumpKey))
+        return edge
     }
 
     /**
@@ -497,20 +514,22 @@ internal class StationCharacterCursor {
 }
 
 /**
- * Calls [step] every [STATION_CHARACTER_REPEAT_MS] until [await] or [step] throws.
- * The loop does not stop on its own.
+ * Waits [STATION_CHARACTER_HOLD_DELAY_MS] before the first [step], then calls [step]
+ * and waits [STATION_CHARACTER_REPEAT_MS] for each further step.
+ * The loop does not stop on its own. A press that already stepped is not repeated here.
  *
- * @param await wait used between steps. Defaults to [kotlinx.coroutines.delay].
- * @param step work for each tick.
+ * @param await wait used before each step. Defaults to [kotlinx.coroutines.delay].
+ * @param step work for each tick after its wait.
  * @throws CancellationException when the default delay is cancelled, or when [await] or [step] throws it.
  */
 internal suspend fun repeatCharacterHold(
     await: suspend (Long) -> Unit = { kotlinx.coroutines.delay(it) },
     step: () -> Unit,
 ) {
+    await(STATION_CHARACTER_HOLD_DELAY_MS)
     while (true) {
-        await(STATION_CHARACTER_REPEAT_MS)
         step()
+        await(STATION_CHARACTER_REPEAT_MS)
     }
 }
 
@@ -615,6 +634,118 @@ internal fun bottomEdgeScroll(stationCount: Int, rowHeightPx: Int, viewportPx: I
  * @param viewportPx viewport height in pixels.
  * @return `stationCount * rowHeightPx - viewportPx`, and at least 0.
  */
+/**
+ * Pixel height of a fixed-column grid.
+ * [rowGapPx] is inserted between rows only. The last row does not add a trailing gap,
+ * so the bottom edge does not invent a blank row.
+ *
+ * @param itemCount Cells in display order.
+ * @param columns Cells in one row. A value below 1 yields 0.
+ * @param rowHeightPx Cell height in pixels.
+ * @param rowGapPx Gap between rows in pixels.
+ * @return The content height, or 0 when there are no rows.
+ */
+internal fun gridContentPx(itemCount: Int, columns: Int, rowHeightPx: Int, rowGapPx: Int): Int {
+    if (itemCount <= 0 || columns <= 0 || rowHeightPx <= 0) return 0
+    val rows = (itemCount + columns - 1) / columns
+    return rows * rowHeightPx + (rows - 1) * rowGapPx.coerceAtLeast(0)
+}
+
+/**
+ * First cell of the row that contains [itemIndex].
+ * Column 0 of that row is the cell a top-aligned scroll should use.
+ *
+ * @param itemIndex Cell in display order.
+ * @param columns Cells in one row.
+ * @return The index of column 0, or 0 when [itemIndex] is not positive.
+ */
+internal fun gridRowStart(itemIndex: Int, columns: Int): Int {
+    if (itemIndex <= 0 || columns <= 0) return 0
+    return itemIndex - itemIndex % columns
+}
+
+/**
+ * Scroll that puts the row containing [itemIndex] at the top, then stops at the
+ * real content bottom. A match in a later column uses that row's first cell.
+ * The returned index is a cell index, not a row number.
+ *
+ * @param itemIndex Cell that should sit in the top row before clamping.
+ * @param itemCount Cells in the grid.
+ * @param columns Cells in one row.
+ * @param rowHeightPx Cell height in pixels.
+ * @param rowGapPx Gap between rows in pixels.
+ * @param viewportPx Visible height in pixels.
+ * @return The cell index and the pixel offset of that cell.
+ */
+internal fun clampedGridScroll(
+    itemIndex: Int,
+    itemCount: Int,
+    columns: Int,
+    rowHeightPx: Int,
+    rowGapPx: Int,
+    viewportPx: Int,
+): StationListScroll {
+    if (itemIndex <= 0 || rowHeightPx <= 0 || viewportPx <= 0 || columns <= 0) {
+        return StationListScroll(0, 0)
+    }
+    val stride = rowHeightPx + rowGapPx.coerceAtLeast(0)
+    val maxScroll = (gridContentPx(itemCount, columns, rowHeightPx, rowGapPx) - viewportPx).coerceAtLeast(0)
+    val desired = (itemIndex / columns) * stride
+    return gridScrollPosition(desired.coerceAtMost(maxScroll), columns, stride, itemCount)
+}
+
+/**
+ * First visible cell when the last row sits on the bottom of [viewportPx].
+ * A grid shorter than the viewport stays at the top. The content height does not
+ * include a gap after the last row.
+ *
+ * @param itemCount Cells in the grid.
+ * @param columns Cells in one row.
+ * @param rowHeightPx Cell height in pixels.
+ * @param rowGapPx Gap between rows in pixels.
+ * @param viewportPx Visible height in pixels.
+ * @return The cell index and the pixel offset of that cell.
+ */
+internal fun gridBottomScroll(
+    itemCount: Int,
+    columns: Int,
+    rowHeightPx: Int,
+    rowGapPx: Int,
+    viewportPx: Int,
+): StationListScroll {
+    if (rowHeightPx <= 0 || viewportPx <= 0 || columns <= 0) {
+        return StationListScroll(0, 0)
+    }
+    val stride = rowHeightPx + rowGapPx.coerceAtLeast(0)
+    val maxScroll = (gridContentPx(itemCount, columns, rowHeightPx, rowGapPx) - viewportPx).coerceAtLeast(0)
+    return gridScrollPosition(maxScroll, columns, stride, itemCount)
+}
+
+/**
+ * Turns a pixel scroll into [scrollToItem] arguments.
+ * [StationListScroll.offset] may extend through the gap after the cell. That keeps the
+ * requested pixels equal to [scroll] instead of jumping to a later row the viewport cannot reach.
+ * The country screen reads the first visible country after the grid applies this scroll.
+ *
+ * @param scroll Pixel offset from the top of the grid, already clamped.
+ * @param columns Cells in one row.
+ * @param stride [rowHeightPx] plus the gap between rows. Unused values still need a positive stride.
+ * @param itemCount Cells in the grid.
+ * @return The cell index and the offset past that cell's top.
+ */
+private fun gridScrollPosition(
+    scroll: Int,
+    columns: Int,
+    stride: Int,
+    itemCount: Int,
+): StationListScroll {
+    if (scroll <= 0 || stride <= 0) return StationListScroll(0, 0)
+    val row = scroll / stride
+    val offset = scroll % stride
+    val last = (itemCount - 1).coerceAtLeast(0)
+    return StationListScroll((row * columns).coerceAtMost(last), offset)
+}
+
 private fun stationScrollLimit(stationCount: Int, rowHeightPx: Int, viewportPx: Int): Int {
     val contentPx = stationCount.coerceAtLeast(0) * rowHeightPx
     return (contentPx - viewportPx).coerceAtLeast(0)

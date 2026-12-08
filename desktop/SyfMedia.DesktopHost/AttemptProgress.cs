@@ -372,6 +372,12 @@ internal sealed class AttemptProgress : IDisposable
         int? exitCode,
         long now)
     {
+        var failure = stage is "startup-exited" or "opening-timeout" or "outcome";
+        if (!failure && HostTrace.StartupTraceLevel <= 0)
+        {
+            return;
+        }
+
         var basis = ReceivedByHost(stage) ? "host-received" : "host";
         var operation = _appOrigin != 0 && stage is "opening-player" or "player-ready" or "opening-timeout" or "outcome"
             ? "app"

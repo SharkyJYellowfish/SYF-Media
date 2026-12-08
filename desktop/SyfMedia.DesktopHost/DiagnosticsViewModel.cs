@@ -47,7 +47,7 @@ public sealed class DiagnosticsViewModel : ObservableObject
         connection.RequestLogged += line => Append(ref _requestLog, line, nameof(RequestLog));
         connection.ResponseLogged += line => Append(ref _responseLog, line, nameof(ResponseLog));
         connection.AttachDiagnosticSink(_pane);
-        HostTrace.Event("host", "diagnostics pane ready log=" + HostTrace.LogFilePath);
+        HostTrace.TraceStartup(() => "diagnostics pane ready log=" + HostTrace.LogFilePath);
     }
 
     public RelayCommand StartCommand { get; }

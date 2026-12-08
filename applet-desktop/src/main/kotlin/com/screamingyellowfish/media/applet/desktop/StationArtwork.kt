@@ -69,7 +69,10 @@ internal class StationArtwork<T>(
                     decode(logo.bytes, logo.source)
                 }
             } catch (ex: Throwable) {
-                DesktopTrace.event("playback logo", "result=io error=${ex.javaClass.simpleName}")
+                val artwork = request.homepage == "catalog" || request.homepage == "verified"
+                if (if (artwork) avatarTraceLevel > 0 else logoTraceLevel > 0) {
+                    DesktopTrace.event("playback logo", "result=io error=${ex.javaClass.simpleName}")
+                }
                 null
             } finally {
                 slot.getAndSet(null)?.disconnect()
@@ -458,14 +461,18 @@ internal class StationListLogoLoader<T>(
         val ready = synchronized(lock) {
             if (visitCountry != countryCode) {
                 if (visitCountry != null) {
-                    endTrace = "visit end " + countsLocked() + " reason=country-changed"
+                    if (logoTraceLevel > 0) {
+                        endTrace = "visit end " + countsLocked() + " reason=country-changed"
+                    }
                     ProfileSession.visitEnded()
                 }
                 visitGeneration++
                 failedThisVisit.clear()
                 retireWaitingLocked()
                 visitCountry = countryCode
-                startTrace = "visit start " + countsLocked() + " reason=open"
+                if (logoTraceLevel > 0) {
+                    startTrace = "visit start " + countsLocked() + " reason=open"
+                }
                 ProfileSession.visitStarted()
                 ProfileSession.mark("visit", countryCode)
             }
@@ -474,8 +481,8 @@ internal class StationListLogoLoader<T>(
             }
             takeReadyLocked()
         }
-        endTrace?.let { traceList(it) }
-        startTrace?.let { traceList(it) }
+        endTrace?.let { line -> traceList { line } }
+        startTrace?.let { line -> traceList { line } }
         submit(ready)
     }
 
@@ -494,14 +501,18 @@ internal class StationListLogoLoader<T>(
             }
             ProfileSession.visitEnded()
             ProfileSession.mark("visit", "end")
-            val line = "visit end " + countsLocked() + " reason=left-list"
+            val line = if (logoTraceLevel > 0) {
+                "visit end " + countsLocked() + " reason=left-list"
+            } else {
+                null
+            }
             visitGeneration++
             failedThisVisit.clear()
             retireWaitingLocked()
             visitCountry = null
             line
         }
-        trace?.let { traceList(it) }
+        trace?.let { line -> traceList { line } }
     }
 
     /**
@@ -869,6 +880,9 @@ internal class StationListLogoLoader<T>(
      * trace sets the interrupt status. No station address is included.
      */
     private fun traceLogo(kind: String, ex: Throwable) {
+        if (logoTraceLevel <= 0) {
+            return
+        }
         try {
             DesktopTrace.event("playback logo", "result=$kind error=${ex.javaClass.simpleName}")
         } catch (trace: InterruptedException) {
@@ -1156,7 +1170,7 @@ internal class StationListLogoLoader<T>(
     private fun runDisk(job: LogoJob) {
         val started = System.nanoTime()
         val counts = synchronized(lock) { countsLocked() }
-        traceList("cache start job=${job.label} $counts")
+        traceList { "cache start job=${job.label} $counts" }
         val bytes = try {
             diskRead?.invoke(job.request)
         } catch (ex: Exception) {
@@ -1172,7 +1186,7 @@ internal class StationListLogoLoader<T>(
                 null
             } catch (ex: Error) {
                 val released = releaseJob(job.key, job, image = null, deliver = false)
-                traceList("cache end job=${job.label} outcome=error elapsedMs=$elapsed dispatched=${released.ready.isNotEmpty()}")
+                traceList { "cache end job=${job.label} outcome=error elapsedMs=$elapsed dispatched=${released.ready.isNotEmpty()}" }
                 submit(released.ready)
                 throw ex
             }
@@ -1182,19 +1196,19 @@ internal class StationListLogoLoader<T>(
                     ProfileSession.noteDecodeIdentity(job.label.hashCode())
                 }
                 val released = releaseJob(job.key, job, image, deliver = true, elapsedMs = elapsed)
-                traceList(
+                traceList {
                     "cache end job=${job.label} outcome=hit elapsedMs=$elapsed " +
-                        "shown=${released.listeners?.isNotEmpty() == true} dispatched=${released.ready.isNotEmpty()}",
-                )
+                        "shown=${released.listeners?.isNotEmpty() == true} dispatched=${released.ready.isNotEmpty()}"
+                }
                 submit(released.ready)
                 deliverReleased(job, released, image)
                 return
             }
             ProfileSession.diskUnusable()
-            traceList("cache end job=${job.label} outcome=unusable elapsedMs=$elapsed")
+            traceList { "cache end job=${job.label} outcome=unusable elapsedMs=$elapsed" }
         } else {
             ProfileSession.diskMiss()
-            traceList("cache end job=${job.label} outcome=miss elapsedMs=$elapsed")
+            traceList { "cache end job=${job.label} outcome=miss elapsedMs=$elapsed" }
         }
         val ready = synchronized(lock) {
             if (job.finished) {
@@ -1220,7 +1234,7 @@ internal class StationListLogoLoader<T>(
      */
     private fun runStep(job: LogoJob) {
         val counts = synchronized(lock) { countsLocked() }
-        traceList("network enter job=${job.label} $counts")
+        traceList { "network enter job=${job.label} $counts" }
         val started = System.nanoTime()
         val slot = AtomicReference<HttpURLConnection?>()
         var step: ListLogoStep? = null
@@ -1246,7 +1260,7 @@ internal class StationListLogoLoader<T>(
         val fatal = failure as? Error
         if (fatal != null) {
             val released = releaseJob(job.key, job, image = null, deliver = false)
-            traceList("attempt end job=${job.label} outcome=error elapsedMs=$elapsed dispatched=${released.ready.isNotEmpty()}")
+            traceList { "attempt end job=${job.label} outcome=error elapsedMs=$elapsed dispatched=${released.ready.isNotEmpty()}" }
             submit(released.ready)
             throw fatal
         }
@@ -1255,7 +1269,7 @@ internal class StationListLogoLoader<T>(
                 Thread.currentThread().interrupt()
             }
             val released = releaseJob(job.key, job, image = null, deliver = true, elapsedMs = elapsed)
-            traceList("job end job=${job.label} outcome=failed elapsedMs=$elapsed shown=false dispatched=${released.ready.isNotEmpty()}")
+            traceList { "job end job=${job.label} outcome=failed elapsedMs=$elapsed shown=false dispatched=${released.ready.isNotEmpty()}" }
             submit(released.ready)
             deliverReleased(job, released, null)
             return
@@ -1280,7 +1294,7 @@ internal class StationListLogoLoader<T>(
                 null
             } catch (ex: Error) {
                 val released = releaseJob(job.key, job, image = null, deliver = false)
-                traceList("job end job=${job.label} outcome=error elapsedMs=$elapsed dispatched=${released.ready.isNotEmpty()}")
+                traceList { "job end job=${job.label} outcome=error elapsedMs=$elapsed dispatched=${released.ready.isNotEmpty()}" }
                 submit(released.ready)
                 throw ex
             }
@@ -1290,10 +1304,10 @@ internal class StationListLogoLoader<T>(
         }
         val released = releaseJob(job.key, job, image, deliver = true, elapsedMs = elapsed)
         val outcome = if (image != null) "decoded" else "missing"
-        traceList(
+        traceList {
             "job end job=${job.label} outcome=$outcome elapsedMs=$elapsed " +
-                "shown=${released.listeners?.isNotEmpty() == true} dispatched=${released.ready.isNotEmpty()}",
-        )
+                "shown=${released.listeners?.isNotEmpty() == true} dispatched=${released.ready.isNotEmpty()}"
+        }
         submit(released.ready)
         deliverReleased(job, released, image)
     }
@@ -1313,10 +1327,10 @@ internal class StationListLogoLoader<T>(
                 yieldHoldLocked(job)
             }
         }
-        traceList(
+        traceList {
             "retry schedule job=${job.label} source=$source attempt=$nextAttempt delayMs=$delayMs " +
-                "elapsedMs=$elapsed dispatched=${ready.isNotEmpty()}",
-        )
+                "elapsedMs=$elapsed dispatched=${ready.isNotEmpty()}"
+        }
         submit(ready)
         if (!arm) {
             return
@@ -1351,7 +1365,7 @@ internal class StationListLogoLoader<T>(
                 already + takeReadyLocked()
             }
         }
-        traceList("attempt end job=${job.label} outcome=continue elapsedMs=$elapsed dispatched=${ready.isNotEmpty()}")
+        traceList { "attempt end job=${job.label} outcome=continue elapsedMs=$elapsed dispatched=${ready.isNotEmpty()}" }
         submit(ready)
     }
 
@@ -1430,9 +1444,12 @@ internal class StationListLogoLoader<T>(
     }
 
     /** [DesktopTrace] for the scheduler. A failure here does not change the queues. */
-    private fun traceList(message: String) {
+    private inline fun traceList(message: () -> String) {
+        if (logoTraceLevel <= 0) {
+            return
+        }
         try {
-            DesktopTrace.event("list logo", message)
+            DesktopTrace.event("list logo", message())
         } catch (ex: InterruptedException) {
             Thread.currentThread().interrupt()
         } catch (_: Throwable) {
