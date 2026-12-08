@@ -32,9 +32,10 @@ internal object DesktopRuntime {
     val engine = Engine()
 
     /**
-     * One audio-only player for this process. Station selection starts it.
-     * Back, country browsing, and hiding the surface do not. Stdin closing
-     * releases it, which is the process shutdown path.
+     * One audio-only player for this process. [run] schedules native preparation
+     * on its worker before a station is selected. Selection reuses that session.
+     * Back, country browsing, and hiding the surface do not start a stream.
+     * Stdin closing releases it, which is the process shutdown path.
      */
     val playback = StationPlayback(sessions = { VlcAudioSession() })
 
@@ -77,6 +78,9 @@ internal object DesktopRuntime {
         System.err.flush()
         StartupWarmup.start()
         StartupProfiler.startIfEnabled()
+        // Returns on this thread immediately. The playback worker constructs the
+        // one libvlc session. Listening, embed, and directory loads do not wait.
+        playback.prepare()
 
         // The protocol thread is this one. UI work inside a command is handed to the EDT.
         while (true) {

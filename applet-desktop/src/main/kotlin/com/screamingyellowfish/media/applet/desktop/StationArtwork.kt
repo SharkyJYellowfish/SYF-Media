@@ -8,6 +8,8 @@
  */
 package com.screamingyellowfish.media.applet.desktop
 
+import com.screamingyellowfish.media.engine.Station
+import com.screamingyellowfish.media.engine.StationCatalog
 import java.net.HttpURLConnection
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
@@ -241,6 +243,15 @@ private val stationListLogoRetryTimer = Executors.newSingleThreadScheduledExecut
 }
 
 /**
+ * One daemon thread for the station-list collection examination.
+ * It does not fetch, decode, or deliver listeners. [clear] and [StationListLogoLoader.endVisit]
+ * drop a pending examination without waiting for this thread.
+ */
+internal val stationListLogoScanExecutor: Executor = Executors.newSingleThreadExecutor { runnable ->
+    Thread(runnable, "station-list-logo-scan").apply { isDaemon = true }
+}
+
+/**
  * Decoded station-list logos for this process. A row that leaves the list and
  * comes back uses the bitmap it already decoded. Failed loads are not kept.
  * Listeners for the same station share one [LogoJob]. A row leaving the screen
@@ -252,10 +263,14 @@ private val stationListLogoRetryTimer = Executors.newSingleThreadScheduledExecut
  *
  * The open station list owns one visit. [syncVisit] queues that country's loaded
  * stations, and later pages add only stations that are not already cached, queued,
- * running, succeeded, or failed during this visit. At most [maxInFlight] fetches
+ * running, succeeded, or failed during this visit. The visit change happens on the
+ * caller. The walk of the station collection runs on [examine], which keeps one
+ * running walk and at most one newer complete snapshot. That walk does not hold
+ * [lock] across the collection. At most [maxInFlight] fetches
  * are handed to [executor]. Visible [load] calls sit ahead of background work that
  * has not started. Leaving the list or opening another country drops that pending
- * work. A fetch that has already started runs to completion and may fill the caches.
+ * work and rejects a walk that still names the old visit. A fetch that has already
+ * started runs to completion and may fill the caches.
  * Success is remembered after the decoded bitmap is evicted, so a later snapshot
  * does not fetch that station again. A failure is remembered only until the visit
  * ends, and it is not stored as a missing image.
@@ -322,6 +337,12 @@ internal class StationListLogoLoader<T>(
      * The task must only enqueue. It must not fetch or sleep.
      */
     private val scheduleRetry: (Long, () -> Unit) -> () -> Unit = { _, _ -> { } },
+    /**
+     * Runs the station-collection examination. Production uses [stationListLogoScanExecutor].
+     * The default runs on the caller so a test observes queued fetches before [syncVisit] returns.
+     * The task only walks the snapshot and queues jobs. It does not fetch or call listeners.
+     */
+    private val examine: Executor = Executor { command -> command.run() },
 ) {
     /** Guards [images], [jobs], [resolves], and [pendingDelivery]. Callbacks run after it is released. */
     private val lock = Any()
@@ -386,6 +407,12 @@ internal class StationListLogoLoader<T>(
      * still matches the generation stored on its job.
      */
     private var visitGeneration = 0L
+    /** Guards [examRunning] and [examPending]. Not held while the station collection is walked. */
+    private val examLock = Any()
+    /** True while [examine] is inside [drainExaminations]. */
+    private var examRunning = false
+    /** Newest collection waiting for the current examination to finish. A later one replaces it. */
+    private var examPending: Examination? = null
 
     /**
      * Bitmap already decoded for [request], or null. Does not start a fetch.
@@ -419,7 +446,9 @@ internal class StationListLogoLoader<T>(
      * including one whose result is already queued on [onUi]. A worker for an
      * invalidated job may finish, but it does not cache, does not remove a job
      * registered later for the same key, and does not notify listeners. The next
-     * [load] for that key starts a new job.
+     * [load] for that key starts a new job. A collection examination that has not
+     * finished, and one snapshot waiting behind it, cannot enqueue after this returns.
+     * This method does not wait for that examination.
      */
     fun clear() {
         synchronized(lock) {
@@ -439,51 +468,44 @@ internal class StationListLogoLoader<T>(
             visitCountry = null
             visitGeneration++
         }
+        dropPendingExamination()
     }
 
     /**
      * Queue [requests] for [countryCode] and start as many as [maxInFlight] allows.
      *
-     * The presenter calls this when the station list is showing and the catalog snapshot
-     * changes, including the first page and each later page. The same country keeps the
-     * visit: completed keys and keys that already failed in this visit are not enqueued
-     * again. A different country drops work that has not started, then queues the new
-     * rows. A memory-cache hit is not resolved or decoded. A previous success whose
-     * bitmap was evicted is not fetched again from here. [load] of a visible row still
-     * shares a queued or running job and can retry a failure itself.
+     * The visit change, including a country change that drops work which has not
+     * started, happens on this caller before the method returns. The walk that
+     * turns [requests] into background jobs runs on [examine]. The same country
+     * keeps the visit: completed keys and keys that already failed in this visit
+     * are not enqueued again. A memory-cache hit is not resolved or decoded. A
+     * previous success whose bitmap was evicted is not fetched again from here.
+     * [load] of a visible row still shares a queued or running job and can retry
+     * a failure itself.
+     *
+     * While one walk is running, a newer call keeps only that newer complete
+     * collection. The one that was waiting is not examined.
      *
      * @param countryCode Catalog country of the open list.
      * @param requests Stations loaded for that country so far, in list order.
      */
     fun syncVisit(countryCode: String, requests: List<StationLogoRequest>) {
-        var endTrace: String? = null
-        var startTrace: String? = null
-        val ready = synchronized(lock) {
-            if (visitCountry != countryCode) {
-                if (visitCountry != null) {
-                    if (logoTraceLevel > 0) {
-                        endTrace = "visit end " + countsLocked() + " reason=country-changed"
-                    }
-                    ProfileSession.visitEnded()
-                }
-                visitGeneration++
-                failedThisVisit.clear()
-                retireWaitingLocked()
-                visitCountry = countryCode
-                if (logoTraceLevel > 0) {
-                    startTrace = "visit start " + countsLocked() + " reason=open"
-                }
-                ProfileSession.visitStarted()
-                ProfileSession.mark("visit", countryCode)
-            }
-            for (request in requests) {
-                offerBackgroundLocked(request)
-            }
-            takeReadyLocked()
-        }
-        endTrace?.let { line -> traceList { line } }
-        startTrace?.let { line -> traceList { line } }
-        submit(ready)
+        val generation = beginVisit(countryCode)
+        scheduleExamination(Examination(countryCode, generation, requests, stations = null))
+    }
+
+    /**
+     * Queue the stations in [snapshot] for logo retrieval.
+     *
+     * The caller does not walk [StationCatalog.Snapshot.stations]. [beginVisit]
+     * applies the country on this thread, then [examine] reads the same snapshot
+     * and queues jobs. A newer snapshot replaces one that has not started.
+     *
+     * @param snapshot Immutable catalog snapshot for the open station list.
+     */
+    fun syncVisit(snapshot: StationCatalog.Snapshot) {
+        val generation = beginVisit(snapshot.countryCode)
+        scheduleExamination(Examination(snapshot.countryCode, generation, requests = null, stations = snapshot.stations))
     }
 
     /**
@@ -492,7 +514,9 @@ internal class StationListLogoLoader<T>(
      * Called when the station list is no longer showing. Jobs already submitted keep
      * running, may fill [images] and [succeeded], and do not notify a listener that
      * has unsubscribed. The next [syncVisit] may retry failures from this visit.
-     * Does not clear decoded images or successes.
+     * Does not clear decoded images or successes. An examination that still names
+     * this visit, and a snapshot waiting behind it, cannot enqueue after this
+     * returns. This method does not wait for that examination.
      */
     fun endVisit() {
         val trace = synchronized(lock) {
@@ -512,8 +536,186 @@ internal class StationListLogoLoader<T>(
             visitCountry = null
             line
         }
+        dropPendingExamination()
         trace?.let { line -> traceList { line } }
     }
+
+    /**
+     * Apply a country change for [countryCode] and return the visit generation that owns it.
+     *
+     * The caller holds no lock. A different country retires jobs that have not started.
+     * This does not walk the station collection.
+     */
+    private fun beginVisit(countryCode: String): Long {
+        var endTrace: String? = null
+        var startTrace: String? = null
+        val generation = synchronized(lock) {
+            if (visitCountry != countryCode) {
+                if (visitCountry != null) {
+                    if (logoTraceLevel > 0) {
+                        endTrace = "visit end " + countsLocked() + " reason=country-changed"
+                    }
+                    ProfileSession.visitEnded()
+                }
+                visitGeneration++
+                failedThisVisit.clear()
+                retireWaitingLocked()
+                visitCountry = countryCode
+                if (logoTraceLevel > 0) {
+                    startTrace = "visit start " + countsLocked() + " reason=open"
+                }
+                ProfileSession.visitStarted()
+                ProfileSession.mark("visit", countryCode)
+            }
+            visitGeneration
+        }
+        endTrace?.let { line -> traceList { line } }
+        startTrace?.let { line -> traceList { line } }
+        return generation
+    }
+
+    /**
+     * Start [exam], or keep it as the only snapshot waiting behind the one already running.
+     *
+     * A newer waiting snapshot replaces the older one. The replaced snapshot is not examined.
+     * [Executor.execute] runs outside [examLock]. A rejected executor leaves the loader able
+     * to accept a later examination.
+     */
+    private fun scheduleExamination(exam: Examination) {
+        val launch = synchronized(examLock) {
+            if (examRunning) {
+                examPending = exam
+                false
+            } else {
+                examRunning = true
+                true
+            }
+        }
+        if (!launch) {
+            return
+        }
+        try {
+            examine.execute { drainExaminations(exam) }
+        } catch (ex: Exception) {
+            synchronized(examLock) {
+                examPending = null
+                examRunning = false
+            }
+            traceLogo("rejected", ex)
+        }
+    }
+
+    /**
+     * Examine [first], then the newest snapshot that arrived while it ran.
+     *
+     * One examination runs at a time. [examRunning] stays true until no snapshot is waiting,
+     * so a caller during this method replaces [examPending] instead of starting another task.
+     */
+    private fun drainExaminations(first: Examination) {
+        var current: Examination? = first
+        while (current != null) {
+            val exam = current
+            try {
+                examineCollection(exam)
+            } catch (ex: Throwable) {
+                synchronized(examLock) {
+                    examPending = null
+                    examRunning = false
+                }
+                throw ex
+            }
+            current = synchronized(examLock) {
+                val pending = examPending
+                examPending = null
+                if (pending == null) {
+                    examRunning = false
+                }
+                pending
+            }
+        }
+    }
+
+    /**
+     * Queue jobs for [exam] when its visit is still current.
+     *
+     * The station list is read outside [lock]. Each station takes [lock] only long enough
+     * to accept or reject that one job. A visit that ended, changed country, or was
+     * cleared stops the rest of the walk and does not submit further jobs.
+     */
+    private fun examineCollection(exam: Examination) {
+        if (!visitOpen(exam)) {
+            return
+        }
+        val requests = exam.requests
+        if (requests != null) {
+            for (request in requests) {
+                if (!offerIfCurrent(exam, request)) {
+                    return
+                }
+            }
+        } else {
+            val stations = exam.stations ?: return
+            for (station in stations) {
+                val request = StationLogoRequest(station.uuid, station.name, station.faviconUrl, station.homepage)
+                if (!offerIfCurrent(exam, request)) {
+                    return
+                }
+            }
+        }
+        val ready = synchronized(lock) {
+            if (!sameVisitLocked(exam)) {
+                emptyList()
+            } else {
+                takeReadyLocked()
+            }
+        }
+        submit(ready)
+    }
+
+    /** True when [exam] still names the open visit. Does not hold [lock] after return. */
+    private fun visitOpen(exam: Examination): Boolean {
+        synchronized(lock) {
+            return sameVisitLocked(exam)
+        }
+    }
+
+    /**
+     * Queue [request] when [exam] is still the open visit.
+     *
+     * @return false when the visit changed and the rest of the walk must stop.
+     */
+    private fun offerIfCurrent(exam: Examination, request: StationLogoRequest): Boolean {
+        synchronized(lock) {
+            if (!sameVisitLocked(exam)) {
+                return false
+            }
+            offerBackgroundLocked(request)
+            return true
+        }
+    }
+
+    /** Caller holds [lock]. */
+    private fun sameVisitLocked(exam: Examination): Boolean {
+        return visitGeneration == exam.generation && visitCountry == exam.countryCode
+    }
+
+    /** Forget a snapshot that has not started. Does not wait for the one already running. */
+    private fun dropPendingExamination() {
+        synchronized(examLock) {
+            examPending = null
+        }
+    }
+
+    /**
+     * One collection examination. [generation] is the visit that accepted it.
+     * A newer complete collection replaces a waiting one of any generation.
+     */
+    private class Examination(
+        val countryCode: String,
+        val generation: Long,
+        val requests: List<StationLogoRequest>?,
+        val stations: List<Station>?,
+    )
 
     /**
      * Subscribes [onResult] to the shared load for [request].
@@ -1532,6 +1734,7 @@ internal val stationListLogos = StationListLogoLoader(
         val cancel: () -> Unit = { future.cancel(false) }
         cancel
     },
+    examine = stationListLogoScanExecutor,
 )
 
 /** Single daemon thread for track artwork, separate from the list-logo pool. */

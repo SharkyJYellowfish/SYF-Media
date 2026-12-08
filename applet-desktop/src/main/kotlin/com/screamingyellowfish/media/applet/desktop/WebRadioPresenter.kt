@@ -426,7 +426,7 @@ internal class WebRadioPresenter(
      * Other screens leave the previous snapshot in place.
      * A station-list return whose directory is [StationCatalog.Status.Complete] and does not contain
      * [listReturnUuid] is released, so the list can use its normal initial position.
-     * When the screen is a station list, the loaded rows are queued for logo retrieval.
+     * When the screen is a station list, that snapshot is handed to the logo loader.
      * Any other screen drops logo work that has not started.
      */
     private fun refreshStations() {
@@ -445,9 +445,10 @@ internal class WebRadioPresenter(
     /**
      * Keep station-list logo retrieval on the list that is actually showing.
      *
-     * A station list queues every station in the current snapshot, including rows that
-     * are not on screen and rows that arrived in a later directory page. Leaving the
-     * list, or opening a station, drops work that has not started. The loader ignores
+     * A station list hands the current catalog snapshot to the loader without walking
+     * its stations. The loader examines that snapshot off this thread, including rows
+     * that are not on screen and rows that arrived in a later directory page. Leaving
+     * the list, or opening a station, drops work that has not started. The loader ignores
      * a repeated snapshot for logos it has already finished or failed during this visit.
      */
     private fun syncStationLogos() {
@@ -460,12 +461,7 @@ internal class WebRadioPresenter(
         if (snapshot.countryCode != list.countryCode) {
             return
         }
-        stationListLogos.syncVisit(
-            list.countryCode,
-            snapshot.stations.map { station ->
-                StationLogoRequest(station.uuid, station.name, station.faviconUrl, station.homepage)
-            },
-        )
+        stationListLogos.syncVisit(snapshot)
     }
 
     /**

@@ -1610,6 +1610,236 @@ class StationPlaybackTest {
         assertTrue(timing.pendingDelays().isEmpty())
     }
 
+    /**
+     * Startup preparation builds one session, plays nothing, and arms no recovery timer.
+     * A second call does not build another. A later selection reuses that session.
+     *
+     * @throws AssertionError When preparation plays, arms a timer, or constructs twice.
+     */
+    @Test
+    fun startupPreparationStartsOneSessionAndSelectionReusesIt() {
+        val timing = ManualRetries()
+        val fake = FakeSession()
+        var created = 0
+        val playback = StationPlayback(
+            sessions = {
+                created += 1
+                fake
+            },
+            onUi = { it.run() },
+            retries = timing,
+            clock = ManualClock(),
+        )
+        playback.prepare()
+        playback.prepare()
+        playback.awaitIdle()
+        assertEquals(PlaybackStatus.Idle, playback.status)
+        assertEquals(null, playback.secondsRemaining)
+        assertEquals(1, created)
+        assertEquals(1, fake.ensureStarts.get())
+        assertTrue(fake.played.isEmpty())
+        assertTrue(timing.pendingDelays().isEmpty())
+        playback.replace(station("a", "http://example.invalid/a"))
+        playback.awaitIdle()
+        assertEquals(1, created)
+        assertEquals(1, fake.ensureStarts.get())
+        assertEquals(listOf("http://example.invalid/a"), fake.played)
+        assertEquals(PlaybackStatus.Playing, playback.status)
+        assertTrue(playback.status !is PlaybackStatus.Initializing)
+        playback.release()
+    }
+
+    /**
+     * A selection during blocked preparation joins that initialization.
+     * Replacing it before the player returns opens only the latest station.
+     *
+     * @throws AssertionError When a second session is built or the first station plays.
+     * @throws InterruptedException When the enter latch wait is interrupted.
+     */
+    @Test
+    fun selectionDuringPreparationReusesTheSameSession() {
+        val timing = ManualRetries()
+        val clock = ManualClock()
+        val fake = FakeSession()
+        val releaseStart = CountDownLatch(1)
+        val entered = CountDownLatch(1)
+        fake.holdStart = releaseStart
+        fake.onEnterStart = { entered.countDown() }
+        var created = 0
+        val playback = StationPlayback(
+            sessions = {
+                created += 1
+                fake
+            },
+            onUi = { it.run() },
+            retries = timing,
+            clock = clock,
+        )
+        playback.prepare()
+        assertTrue(entered.await(2, java.util.concurrent.TimeUnit.SECONDS))
+        assertEquals(PlaybackStatus.Idle, playback.status)
+        assertTrue(timing.pendingDelays().isEmpty())
+        assertTrue(fake.played.isEmpty())
+        playback.prepare()
+        playback.replace(station("a", "http://example.invalid/a"))
+        assertEquals(PlaybackStatus.Initializing, playback.status)
+        assertEquals(recoverySeconds, playback.secondsRemaining)
+        assertEquals(1, timing.pendingDelays().count { it == PLAYBACK_RECOVERY_WINDOW_MS })
+        playback.replace(station("b", "http://example.invalid/b"))
+        assertEquals(PlaybackStatus.Initializing, playback.status)
+        assertEquals("b", playback.stationId)
+        assertEquals(1, created)
+        releaseStart.countDown()
+        playback.awaitIdle()
+        assertEquals(1, created)
+        assertEquals(1, fake.ensureStarts.get())
+        assertEquals(0, fake.releaseCalls)
+        assertEquals(listOf("http://example.invalid/b"), fake.played)
+        assertEquals(PlaybackStatus.Playing, playback.status)
+        playback.release()
+    }
+
+    /**
+     * The initialization deadline still fails a selection that is waiting on startup preparation.
+     * The late session is released, and a later selection may initialize again.
+     *
+     * @throws AssertionError When the timed-out selection plays or the next selection cannot start.
+     * @throws InterruptedException When the enter latch wait is interrupted.
+     */
+    @Test
+    fun preparationKeepsTheInitializationDeadline() {
+        val timing = ManualRetries()
+        val clock = ManualClock()
+        val fake = FakeSession()
+        val releaseStart = CountDownLatch(1)
+        val entered = CountDownLatch(1)
+        fake.holdStart = releaseStart
+        fake.onEnterStart = { entered.countDown() }
+        var created = 0
+        val playback = StationPlayback(
+            sessions = {
+                created += 1
+                fake
+            },
+            onUi = { it.run() },
+            retries = timing,
+            clock = clock,
+        )
+        playback.prepare()
+        assertTrue(entered.await(2, java.util.concurrent.TimeUnit.SECONDS))
+        playback.replace(station("a", "http://example.invalid/a"))
+        clock.nanos = PLAYBACK_RECOVERY_WINDOW_NS
+        timing.fireDelay(PLAYBACK_RECOVERY_WINDOW_MS)
+        assertEquals(PlaybackStatus.Failed("Playback failed.", connectionTimeout = true), playback.status)
+        assertTrue(fake.played.isEmpty())
+        releaseStart.countDown()
+        playback.awaitIdle()
+        assertEquals(PlaybackStatus.Failed("Playback failed.", connectionTimeout = true), playback.status)
+        assertEquals(1, fake.releaseCalls)
+        assertEquals(1, created)
+        assertTrue(fake.played.isEmpty())
+        playback.replace(station("b", "http://example.invalid/b"))
+        playback.awaitIdle()
+        assertEquals(2, created)
+        assertEquals(listOf("http://example.invalid/b"), fake.played)
+        assertEquals(PlaybackStatus.Playing, playback.status)
+        playback.release()
+    }
+
+    /**
+     * A preparation failure before any selection stays idle and allows an explicit retry.
+     * The same failure while a selection is waiting publishes the unavailable player.
+     *
+     * @throws AssertionError When the idle failure plays, or the waiting failure is not published.
+     * @throws InterruptedException When the enter latch wait is interrupted.
+     */
+    @Test
+    fun preparationFailureIsQuietUntilASelectionIsWaiting() {
+        val timing = ManualRetries()
+        val fake = FakeSession()
+        fake.ensureFailureThrow = IllegalStateException("init")
+        var created = 0
+        val playback = StationPlayback(
+            sessions = {
+                created += 1
+                fake
+            },
+            onUi = { it.run() },
+            retries = timing,
+            clock = ManualClock(),
+        )
+        playback.prepare()
+        playback.awaitIdle()
+        assertEquals(PlaybackStatus.Idle, playback.status)
+        assertEquals(1, fake.releaseCalls)
+        assertEquals(1, created)
+        assertTrue(fake.played.isEmpty())
+        assertTrue(timing.pendingDelays().isEmpty())
+        playback.prepare()
+        playback.awaitIdle()
+        assertEquals(1, created)
+        playback.replace(station("a", "http://example.invalid/a"))
+        playback.awaitIdle()
+        assertEquals(2, created)
+        assertEquals(listOf("http://example.invalid/a"), fake.played)
+        assertEquals(PlaybackStatus.Playing, playback.status)
+        playback.release()
+
+        val waiting = ManualRetries()
+        val blocked = FakeSession()
+        val releaseStart = CountDownLatch(1)
+        val entered = CountDownLatch(1)
+        blocked.holdStart = releaseStart
+        blocked.onEnterStart = { entered.countDown() }
+        val during = StationPlayback(
+            sessions = { blocked },
+            onUi = { it.run() },
+            retries = waiting,
+            clock = ManualClock(),
+        )
+        during.prepare()
+        assertTrue(entered.await(2, java.util.concurrent.TimeUnit.SECONDS))
+        during.replace(station("a", "http://example.invalid/a"))
+        assertEquals(PlaybackStatus.Initializing, during.status)
+        blocked.ensureFailureThrow = IllegalStateException("init")
+        releaseStart.countDown()
+        during.awaitIdle()
+        assertInitializationFailure(during, waiting)
+        assertEquals(1, blocked.releaseCalls)
+        assertTrue(blocked.played.isEmpty())
+        during.release()
+    }
+
+    /**
+     * Release during blocked preparation drops the session when initialization returns.
+     * A later selection does not play.
+     *
+     * @throws AssertionError When playback is published or the session is kept.
+     * @throws InterruptedException When a latch wait is interrupted.
+     */
+    @Test
+    fun releaseDuringPreparationDropsTheSession() {
+        val fake = FakeSession()
+        val releaseStart = CountDownLatch(1)
+        val entered = CountDownLatch(1)
+        fake.holdStart = releaseStart
+        fake.onEnterStart = { entered.countDown() }
+        val playback = StationPlayback(sessions = { fake }, onUi = { it.run() })
+        playback.prepare()
+        assertTrue(entered.await(2, java.util.concurrent.TimeUnit.SECONDS))
+        val released = CountDownLatch(1)
+        Thread {
+            playback.release()
+            released.countDown()
+        }.apply { isDaemon = true }.start()
+        releaseStart.countDown()
+        assertTrue(released.await(2, java.util.concurrent.TimeUnit.SECONDS))
+        playback.replace(station("a", "http://example.invalid/a"))
+        assertEquals(PlaybackStatus.Idle, playback.status)
+        assertTrue(fake.played.isEmpty())
+        assertTrue(fake.releaseCalls >= 1)
+    }
+
 }
 
 /**
@@ -2380,7 +2610,13 @@ private class FakeSession : AudioSession {
      * @throws Throwable When [ensureFailureThrow] is set.
      * @throws InterruptedException When [CountDownLatch.await] is interrupted.
      */
+    /**
+     * How many times [ensureStarted] was entered, including a call that then blocks or throws.
+     */
+    val ensureStarts = AtomicInteger()
+
     override fun ensureStarted(): String? {
+        ensureStarts.incrementAndGet()
         if (!startHeld) {
             startHeld = true
             onEnterStart()

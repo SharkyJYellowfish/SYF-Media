@@ -191,7 +191,8 @@ internal class StationLoader(
             val started = System.nanoTime()
             try {
                 val result = directory.fetchPage(current.countryCode, current.offset, current.limit) { token.get() }
-                val durationMs = (System.nanoTime() - started) / 1_000_000L
+                val fetchedNs = System.nanoTime() - started
+                val durationMs = fetchedNs / 1_000_000L
                 val applied = catalog.applySuccess(
                     current.generation,
                     current.countryCode,

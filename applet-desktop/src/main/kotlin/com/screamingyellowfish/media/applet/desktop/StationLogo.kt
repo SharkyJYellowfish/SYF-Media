@@ -664,20 +664,10 @@ private fun traceRejectedScheme(userAgent: String) {
  * One GET, following at most [MAX_LOGO_REDIRECTS] of 301, 302, 303, 307, and 308
  * inside this call. Redirects do not each spend an attempt in [fetchWithAttempts].
  * `instanceFollowRedirects` is false. Connect and read timeouts are [LOGO_TIMEOUT_MS].
- * A scheme other than http or https returns `rejected-scheme` without connecting
- * and logs `result=rejected-scheme`. A Location that [absoluteHttp] rejects does
- * the same. Passing the redirect bound returns error `redirect`, which is not transient.
- *
- * A status outside 200..299 is transient, carries [retryAfterMillis], and does
- * not read the body. A body larger than [MAX_LOGO_BYTES] returns `too-large`
- * and is not transient. An empty 2xx body returns `empty` and is not transient.
- * A failed [openLogo] is reported as error `IOException` and is transient, even
- * though [openLogo] has already swallowed the original exception. An
- * [java.io.IOException] from the read is transient; any other [Exception] is not.
- * The error token is that exception's simple class name. [cancelled] during the
- * read or before a request returns error `cancelled` and is not transient.
- * [slot] holds the open connection so the caller can disconnect it, and is
- * cleared before [java.net.HttpURLConnection.disconnect].
+ * A scheme other than http or https returns `rejected-scheme` without connecting.
+ * A status outside 200..299 is transient and does not read the body. A body larger
+ * than [MAX_LOGO_BYTES] returns `too-large`. [slot] holds the open connection so the
+ * caller can disconnect it.
  *
  * @param url Address to request. Trimmed. Only http and https proceed.
  * @param cancelled Checked before each request and between body reads.

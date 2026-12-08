@@ -4,6 +4,8 @@
  */
 package com.screamingyellowfish.media.applet.desktop
 
+import com.screamingyellowfish.media.engine.Station
+import com.screamingyellowfish.media.engine.StationCatalog
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -13,6 +15,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import javax.swing.SwingUtilities
 
 /**
  * Background logo retrieval for every station loaded in the open country.
@@ -456,6 +459,65 @@ class StationListLogoSchedulerTest {
     }
 
     /**
+     * Loader whose collection walk waits on [gate] and whose fetch executor appends to [queued].
+     *
+     * @param queued tasks the fetch executor has accepted.
+     * @param gate examination executor. The first task blocks until [ScanGate.release].
+     * @param maxInFlight how many fetch tasks may be accepted at once.
+     * @return the loader under test.
+     */
+    private fun gated(
+        queued: MutableList<Runnable>,
+        gate: ScanGate,
+        maxInFlight: Int,
+    ): StationListLogoLoader<String> {
+        return StationListLogoLoader(
+            resolve = { request, _, _ -> ResolvedLogo(request.uuid.toByteArray(), "directory") },
+            decode = { bytes, _ -> String(bytes) },
+            executor = Executor { queued += it },
+            onUi = { it.run() },
+            maxInFlight = maxInFlight,
+            examine = gate,
+        )
+    }
+
+    /**
+     * One catalog snapshot whose stations use the same favicon shape as [logo].
+     *
+     * @param country country code stored on the snapshot.
+     * @param uuids station ids, in list order.
+     * @return a complete snapshot. The list is the collection the loader examines.
+     */
+    private fun snapshot(country: String, vararg uuids: String): StationCatalog.Snapshot {
+        val stations = uuids.map { uuid ->
+            Station(
+                uuid = uuid,
+                name = uuid,
+                countryCode = country,
+                streamUrl = "",
+                originalUrl = "",
+                homepage = "",
+                faviconUrl = "http://example.invalid/$uuid",
+                codec = "",
+                bitrate = 0,
+            )
+        }
+        return StationCatalog.Snapshot(
+            countryCode = country,
+            stations = stations,
+            status = StationCatalog.Status.Complete,
+            error = null,
+            hasMore = false,
+            nextOffset = stations.size,
+            generation = 1,
+            batchNumber = 1,
+            lastLimit = 8,
+            firstBatchPublished = stations.isNotEmpty(),
+            inFlight = false,
+        )
+    }
+
+    /**
      * Stations with no row subscribed finish without posting UI work.
      *
      * Five stations are synced and every queued task runs. The UI callback list stays empty,
@@ -670,6 +732,159 @@ class StationListLogoSchedulerTest {
     }
 
     /**
+     * The station-collection walk runs on the examination executor, not on the Swing thread.
+     *
+     * The executor blocks before the walk. After it is released, the snapshot's station is queued.
+     * The thread that walked the snapshot is not the Swing event thread.
+     *
+     * @throws AssertionError When the walk runs on Swing or the station is not queued.
+     */
+    @Test
+    fun collectionExaminationRunsOffTheSwingThread() {
+        val queued = mutableListOf<Runnable>()
+        val gate = ScanGate()
+        val loader = gated(queued, gate, maxInFlight = 4)
+        loader.syncVisit(snapshot("US", "a"))
+        gate.awaitStarted()
+        assertFalse(gate.onSwing)
+        gate.release()
+        gate.join()
+        assertEquals(1, queued.size)
+        assertEquals(0, loader.resolveCount(logo("missing", "http://example.invalid/missing")))
+        assertEquals(1, loader.resolveCount(logo("a", "http://example.invalid/a")))
+    }
+
+    /**
+     * Two snapshots submitted while one walk is running leave only the newest one waiting.
+     *
+     * The first snapshot is already running and still belongs to the same visit, so its station
+     * is queued. The middle snapshot is replaced and its unique station is not queued. The newest
+     * snapshot is examined after the running walk and queues its own new station.
+     *
+     * @throws AssertionError When the middle station is fetched or the newest station is skipped.
+     */
+    @Test
+    fun repeatedSubmissionsKeepOnlyTheNewestCompleteSnapshot() {
+        val queued = mutableListOf<Runnable>()
+        val gate = ScanGate()
+        val loader = gated(queued, gate, maxInFlight = 4)
+        loader.syncVisit(snapshot("US", "running"))
+        gate.awaitStarted()
+        loader.syncVisit(snapshot("US", "running", "middle"))
+        loader.syncVisit(snapshot("US", "running", "newest"))
+        gate.release()
+        gate.join()
+        assertEquals(1, loader.resolveCount(logo("running", "http://example.invalid/running")))
+        assertEquals(0, loader.resolveCount(logo("middle", "http://example.invalid/middle")))
+        assertEquals(1, loader.resolveCount(logo("newest", "http://example.invalid/newest")))
+        assertEquals(2, queued.size)
+    }
+
+    /**
+     * A walk that has not started does not enqueue after the visit ends or the country changes.
+     *
+     * Ending the visit drops the running walk and the snapshot waiting behind it. A second loader
+     * switches to France while the US walk is waiting, and only the French station is queued.
+     *
+     * @throws AssertionError When a US station is fetched after the visit ends or France is selected.
+     */
+    @Test
+    fun endingAVisitOrSwitchingCountryRejectsStaleExamination() {
+        val ended = mutableListOf<Runnable>()
+        val endGate = ScanGate()
+        val endLoader = gated(ended, endGate, maxInFlight = 4)
+        endLoader.syncVisit("US", stations("old", "kept"))
+        endGate.awaitStarted()
+        endLoader.syncVisit("US", stations("old", "kept", "waiting"))
+        endLoader.endVisit()
+        endGate.release()
+        endGate.join()
+        assertTrue(ended.isEmpty())
+        assertEquals(0, endLoader.resolveCount(logo("old", "http://example.invalid/old")))
+        assertEquals(0, endLoader.resolveCount(logo("waiting", "http://example.invalid/waiting")))
+
+        val switched = mutableListOf<Runnable>()
+        val switchGate = ScanGate()
+        val switchLoader = gated(switched, switchGate, maxInFlight = 4)
+        switchLoader.syncVisit("US", stations("us"))
+        switchGate.awaitStarted()
+        switchLoader.syncVisit("FR", stations("fr"))
+        switchGate.release()
+        switchGate.join()
+        assertEquals(0, switchLoader.resolveCount(logo("us", "http://example.invalid/us")))
+        assertEquals(1, switchLoader.resolveCount(logo("fr", "http://example.invalid/fr")))
+        assertEquals(1, switched.size)
+    }
+
+    /**
+     * [StationListLogoLoader.clear] drops a walk that has not run and the snapshot waiting behind it.
+     *
+     * After that walk finishes, neither station has been fetched. A later snapshot still queues.
+     *
+     * @throws AssertionError When a cleared snapshot is fetched or the later snapshot is ignored.
+     */
+    @Test
+    fun clearPreventsAnExaminationFromQueuingMoreWork() {
+        val queued = mutableListOf<Runnable>()
+        val gate = ScanGate()
+        val loader = gated(queued, gate, maxInFlight = 4)
+        loader.syncVisit("US", stations("stale"))
+        gate.awaitStarted()
+        loader.syncVisit("US", stations("stale", "pending"))
+        loader.clear()
+        gate.release()
+        gate.join()
+        assertTrue(queued.isEmpty())
+        assertEquals(0, loader.resolveCount(logo("stale", "http://example.invalid/stale")))
+        assertEquals(0, loader.resolveCount(logo("pending", "http://example.invalid/pending")))
+        loader.syncVisit("US", stations("later"))
+        gate.join()
+        assertEquals(1, loader.resolveCount(logo("later", "http://example.invalid/later")))
+    }
+
+    /**
+     * A row that subscribes after an off-Swing walk shares that job and moves ahead of background work.
+     *
+     * Three stations are examined with one slot, so only the first is submitted. Subscribing the
+     * last station does not start a second fetch. When the first task finishes, the subscribed
+     * station is the next one submitted.
+     *
+     * @throws AssertionError When the visible station waits behind the other background station or is fetched twice.
+     */
+    @Test
+    fun visiblePriorityAndSharedJobsStillHoldAfterOffSwingExamination() {
+        val queued = mutableListOf<Runnable>()
+        val ordered = mutableListOf<String>()
+        val gate = ScanGate()
+        val loader = StationListLogoLoader(
+            resolve = { request, _, _ ->
+                ordered += request.uuid
+                ResolvedLogo(request.uuid.toByteArray(), "directory")
+            },
+            decode = { bytes, _ -> String(bytes) },
+            executor = Executor { queued += it },
+            onUi = { it.run() },
+            maxInFlight = 1,
+            examine = gate,
+        )
+        val waiting = stations("a", "b", "c")
+        loader.syncVisit("US", waiting)
+        gate.awaitStarted()
+        gate.release()
+        gate.join()
+        assertEquals(1, queued.size)
+        loader.load(waiting[2]) { }
+        assertEquals(1, queued.size)
+        assertEquals(0, loader.resolveCount(waiting[2]))
+        queued.removeAt(0).run()
+        assertEquals(listOf("a"), ordered)
+        assertEquals(1, queued.size)
+        queued.removeAt(0).run()
+        assertEquals(listOf("a", "c"), ordered)
+        assertEquals(1, loader.resolveCount(waiting[2]))
+    }
+
+    /**
      * Run every task currently queued, including tasks a completion submits.
      *
      * @param queued executor queue. Emptied by this method.
@@ -762,5 +977,55 @@ class StationListLogoSchedulerTest {
      */
     private fun logo(uuid: String, favicon: String): StationLogoRequest {
         return StationLogoRequest(uuid, uuid, favicon, "")
+    }
+}
+
+/**
+ * Examination executor whose first task blocks until [release].
+ * Later tasks run immediately. Every task records whether it is on the Swing thread.
+ */
+private class ScanGate : Executor {
+    private val started = CountDownLatch(1)
+    private val release = CountDownLatch(1)
+    private val threads = mutableListOf<Thread>()
+    private var entered = 0
+
+    /** True when the latest examination task was running on the Swing event thread. */
+    @Volatile var onSwing: Boolean = true
+
+    override fun execute(command: Runnable) {
+        val thread = Thread({
+            val first = synchronized(this) { ++entered == 1 }
+            onSwing = SwingUtilities.isEventDispatchThread()
+            if (first) {
+                started.countDown()
+                if (!release.await(2, TimeUnit.SECONDS)) {
+                    error("scan was not released")
+                }
+            }
+            command.run()
+        }, "logo-scan-test")
+        thread.isDaemon = true
+        synchronized(this) { threads += thread }
+        thread.start()
+    }
+
+    /** Waits until the first examination task has started and is blocked. */
+    fun awaitStarted() {
+        assertTrue(started.await(2, TimeUnit.SECONDS))
+    }
+
+    /** Lets the blocked examination task continue. */
+    fun release() {
+        release.countDown()
+    }
+
+    /** Waits until every task started so far has finished. */
+    fun join() {
+        val copy = synchronized(this) { threads.toList() }
+        copy.forEach { thread ->
+            thread.join(2000)
+            assertFalse(thread.isAlive)
+        }
     }
 }

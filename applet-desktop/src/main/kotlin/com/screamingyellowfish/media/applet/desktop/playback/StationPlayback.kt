@@ -139,8 +139,10 @@ internal interface RetryTiming {
  *
  * Public methods other than the state reads return without waiting for the
  * player, except [release] and [awaitIdle]. [release] is the process shutdown
- * path and is safe to call once. [sessions] is invoked on the worker the first
- * time a session is needed and again after [abandonSession].
+ * path and is safe to call once. [prepare] asks the worker to construct the
+ * session before any station is selected. [sessions] is invoked on that worker,
+ * either from [prepare] or from the first [replace] if preparation has not
+ * finished, and again after [abandonSession].
  *
  * @param sessions Factory for one [AudioSession]. Called on the playback worker, not from the constructor.
  * @param onUi Where [status], the countdown, and now-playing text are written. Default posts to Swing unless already on that thread.
@@ -152,11 +154,11 @@ internal class StationPlayback(
     /**
      * Factory for the native session.
      *
-     * Invoked on the worker from [readySession] when [session] is null. A session
-     * that finishes [AudioSession.ensureStarted] is kept and reused until
+     * Invoked on the worker from [prepare] or [readySession] when [session] is null.
+     * A session that finishes [AudioSession.ensureStarted] is kept and reused until
      * [abandonSession] or [release]. A throw from the factory, or a session that
-     * fails [AudioSession.ensureStarted], is not kept. The next selection calls
-     * this factory again.
+     * fails [AudioSession.ensureStarted], is not kept. The next explicit selection
+     * calls this factory again. Preparation does not retry a failed factory.
      */
     private val sessions: () -> AudioSession,
     /**
@@ -332,6 +334,15 @@ internal class StationPlayback(
      * are shut down by that first call.
      */
     private val released = AtomicBoolean(false)
+
+    /**
+     * True after the first [prepare] accepts the request.
+     *
+     * A second [prepare] returns without queueing another [AudioSession.ensureStarted].
+     * A failed preparation leaves this true so startup does not retry by itself.
+     * [replace] can still construct a session later.
+     */
+    private val preparationRequested = AtomicBoolean(false)
 
     /**
      * Single-thread worker, replaced if [enqueue] sees [RejectedExecutionException] before release.
@@ -710,6 +721,37 @@ internal class StationPlayback(
             }
             publishNowPlaying(generation, published)
         }
+    }
+
+    /**
+     * Construct the native session on the playback worker before a station is selected.
+     *
+     * Returns on the caller without waiting. [DesktopRuntime.run] calls this from
+     * the protocol thread after the listening line, so the handshake, the Compose
+     * surface, and directory loads do not wait for libvlc. The worker is the only
+     * thread that calls [sessions] and [AudioSession.ensureStarted].
+     *
+     * One process gets one initialization. A second call returns. A [replace] that
+     * arrives while [AudioSession.ensureStarted] is still blocked waits behind it
+     * on the same worker, shows [PlaybackStatus.Initializing], and opens only when
+     * that selection is still current. Preparation does not choose a station, call
+     * [AudioSession.play], arm the initialization countdown, or arm stream recovery.
+     *
+     * Failure before a selection drops the partial session, leaves [status] at
+     * [PlaybackStatus.Idle], and does not try again. The next [replace] may
+     * construct a player. Failure while a selection is waiting publishes the
+     * existing unavailable-player failure for that selection. [release] during
+     * the blocked call cannot cancel the native factory; when the call returns,
+     * the worker releases the session and does not publish playback.
+     */
+    fun prepare() {
+        if (released.get() || playerPrepared) {
+            return
+        }
+        if (!preparationRequested.compareAndSet(false, true)) {
+            return
+        }
+        enqueue { prepareOnWorker() }
     }
 
     /**
@@ -1583,6 +1625,13 @@ internal class StationPlayback(
             is OpenDecision.Play -> decision.generation
         }
         clearNowPlaying()
+        // A startup preparation that already lost this selection must not build another player.
+        val expiredWithoutSession = synchronized(recoveryLock) {
+            initExpired == request.token && session == null
+        }
+        if (expiredWithoutSession || released.get()) {
+            return
+        }
         val initStarted = System.nanoTime()
         val coldStart = session == null
         if (coldStart) {
@@ -1600,15 +1649,16 @@ internal class StationPlayback(
             val current = !released.get() &&
                 request.token == newest.get() &&
                 initExpired != request.token
-            if (current && coldStart) {
+            if (current && (coldStart || initSelection == request.token)) {
                 cancelInitializingCountdownLocked()
             }
             current
         }
         if (!keep) {
-            // This call created the player. Drop it on the worker before another
-            // selection can open, and do not stop it from the timeout thread.
-            if (coldStart && session === audio) {
+            // A player built for this wait is not reused after the selection expires
+            // or after a newer selection replaced it during this same start. A session
+            // that startup preparation already stored stays for a newer selection.
+            if (session === audio && (coldStart || initExpired == request.token)) {
                 abandonSession()
             }
             DesktopTrace.event(
@@ -1746,21 +1796,14 @@ internal class StationPlayback(
     /**
      * Return the existing session, or create one and require [AudioSession.ensureStarted] to succeed.
      *
-     * Creation, [setListener], and [ensureStarted] run on the worker. A thrown
-     * [Exception] or [LinkageError] from the factory has no object to release.
-     * A thrown [Exception] or [LinkageError] from [setListener] or [ensureStarted]
-     * releases the object once; a throwable from that release is traced and does
-     * not replace the original failure. Those failures call [failInit] and return
-     * null. [LinkageError] covers a missing native library or a missing player
-     * class, including [UnsatisfiedLinkError] and [NoClassDefFoundError]. Any
-     * other [Error], including [OutOfMemoryError], releases the same way and is
-     * rethrown. [enqueue] traces that fatal error and does not publish
-     * player-unavailable. A non-null failure string is not released here:
-     * [VlcAudioSession.ensureStarted] already released its native objects before
-     * returning the name, and a second release would run that cleanup again.
-     * The failed object is not stored in [session], so the next request calls
-     * [sessions] again. [failInit] does not require a recovery window. This
-     * method does not arm one.
+     * Creation, [setListener], and [ensureStarted] run on the worker through [startSession].
+     * Failures call [failInit] and return null. [LinkageError] covers a missing native
+     * library or a missing player class. Any other [Error], including [OutOfMemoryError],
+     * is rethrown after the partial session is released. [enqueue] traces that fatal
+     * error and does not publish player-unavailable. A non-null failure string is not
+     * released here: [VlcAudioSession.ensureStarted] already released its native objects.
+     * The failed object is not stored in [session], so the next request calls [sessions]
+     * again. [failInit] does not require a recovery window. This method does not arm one.
      *
      * @param request Request whose token [failInit] compares with [newest].
      * @return The session to play, or null when init failed or reported a failure string.
@@ -1773,37 +1816,125 @@ internal class StationPlayback(
             playerPrepared = true
             return existing
         }
+        return when (val started = startSession()) {
+            is SessionAttempt.Ready -> {
+                session = started.session
+                playerPrepared = true
+                started.session
+            }
+            is SessionAttempt.Failed -> {
+                failInit(request, started.error)
+                null
+            }
+            is SessionAttempt.Fatal -> throw started.error
+        }
+    }
+
+    /**
+     * Build and start one session on the worker when startup asked for it.
+     *
+     * No-ops when a session is already stored or the owner is released. Does not
+     * read a station and does not arm a countdown. A selection stored in [pending]
+     * while [AudioSession.ensureStarted] was blocked is opened later by [drain].
+     * An initialization deadline that already failed that selection drops the
+     * session instead of keeping it. A failure with no current selection is traced
+     * and not published. A failure with a current selection uses [failInit] and
+     * clears [pending] so [drain] does not construct a second player.
+     */
+    private fun prepareOnWorker() {
+        if (released.get() || session != null) {
+            return
+        }
+        tracePlayback("playback prepare") { "phase=start" }
+        when (val started = startSession()) {
+            is SessionAttempt.Ready -> acceptPrepared(started.session)
+            is SessionAttempt.Failed -> failPrepared(started.error)
+            is SessionAttempt.Fatal -> throw started.error
+        }
+    }
+
+    /**
+     * Keep [created] when no selection has expired, or release it when one has.
+     *
+     * Runs on the playback worker after [AudioSession.ensureStarted] returns.
+     * [release] that won during that call releases [created] and stores nothing.
+     */
+    private fun acceptPrepared(created: AudioSession) {
+        if (released.get()) {
+            releaseAbandoned(created)
+            return
+        }
+        val expired = synchronized(recoveryLock) {
+            val waiting = pending.get()
+            waiting != null && initExpired == waiting.token
+        }
+        if (released.get() || expired) {
+            releaseAbandoned(created)
+            return
+        }
+        session = created
+        playerPrepared = true
+        tracePlayback("playback prepare") { "phase=ready" }
+    }
+
+    /**
+     * Report [error] for startup preparation without scheduling another attempt.
+     *
+     * A current pending selection is removed and failed through [failInit].
+     * With no selection, the failure is traced and [status] stays idle.
+     */
+    private fun failPrepared(error: String) {
+        val waiting = synchronized(recoveryLock) {
+            val request = pending.get()
+            if (!released.get() && request != null && request.token == newest.get()) {
+                pending.set(null)
+                request
+            } else {
+                null
+            }
+        }
+        if (waiting != null) {
+            failInit(waiting, error)
+            return
+        }
+        if (!released.get()) {
+            DesktopTrace.event("playback prepare failed", "error=$error")
+        }
+    }
+
+    /**
+     * Construct a session and require [AudioSession.ensureStarted] to succeed.
+     *
+     * Does not store [session] and does not publish. A failure string means the
+     * session already released its native objects. A thrown [Exception] or
+     * [LinkageError] releases the object once. Any other [Error] releases it and
+     * is returned for the caller to rethrow.
+     */
+    private fun startSession(): SessionAttempt {
         val created = try {
             sessions()
         } catch (ex: Exception) {
-            failInit(request, ex.javaClass.simpleName)
-            return null
+            return SessionAttempt.Failed(ex.javaClass.simpleName)
         } catch (ex: LinkageError) {
-            failInit(request, ex.javaClass.simpleName)
-            return null
+            return SessionAttempt.Failed(ex.javaClass.simpleName)
         }
         try {
             created.setListener(listener)
             val failure = created.ensureStarted()
             if (failure != null) {
-                failInit(request, failure)
-                return null
+                return SessionAttempt.Failed(failure)
             }
         } catch (ex: Exception) {
             releaseAbandoned(created)
-            failInit(request, ex.javaClass.simpleName)
-            return null
+            return SessionAttempt.Failed(ex.javaClass.simpleName)
         } catch (ex: LinkageError) {
             releaseAbandoned(created)
-            failInit(request, ex.javaClass.simpleName)
-            return null
+            return SessionAttempt.Failed(ex.javaClass.simpleName)
         } catch (ex: Error) {
             releaseAbandoned(created)
-            throw ex
+            return SessionAttempt.Fatal(ex)
         }
-        session = created
-        playerPrepared = true
-        return created
+        return SessionAttempt.Ready(created)
     }
 
     /**
@@ -2347,6 +2478,20 @@ internal const val PLAYBACK_RECOVERY_WINDOW_NS = PLAYBACK_RECOVERY_WINDOW_MS * 1
  * @param type Failure category from [AudioSessionListener.onFailed]. No URL.
  * @return True when [StationPlayback] may schedule another open for this type.
  */
+/**
+ * One [StationPlayback.startSession] result. The session is not stored yet.
+ */
+private sealed class SessionAttempt {
+    /** [AudioSession.ensureStarted] returned null. */
+    class Ready(val session: AudioSession) : SessionAttempt()
+
+    /** Factory or startup failure. [error] is a simple name or the session's failure string. */
+    class Failed(val error: String) : SessionAttempt()
+
+    /** Fatal error after the partial session was released. The caller rethrows [error]. */
+    class Fatal(val error: Error) : SessionAttempt()
+}
+
 private fun isConnectionOpening(type: String): Boolean {
     return type == "name-resolution" || type == "connection" || type == "timeout" || type == "http"
 }
