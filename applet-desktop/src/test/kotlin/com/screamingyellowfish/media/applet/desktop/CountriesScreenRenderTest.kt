@@ -76,6 +76,7 @@ class CountriesScreenRenderTest {
         }
         assertEquals("fifth row is outside the viewport", 0x1C1C1C, topImage.getRGB(100, 283) and 0xFFFFFF)
         assertEquals("short label is centered, not flush left", 0x2A2A2A, topImage.getRGB(110, 120) and 0xFFFFFF)
+        assertTrue("character strip is left of the grid", containsInk(topImage, 40, 105, 90, 130))
 
         // The long label must exist and must not be one of the first eight items, which the first frame already shows.
         val longIndex = menu.items.indexOfFirst { it.label.length >= 34 }
@@ -83,7 +84,7 @@ class CountriesScreenRenderTest {
         runBlocking { presenter.countryGridState.scrollToItem(longIndex) }
         val scrolled = render(presenter, "countries-scrolled.png")
         val scrolledImage = read(scrolled)
-        assertEquals("label does not cross the column gap", 0x1C1C1C, scrolledImage.getRGB(350, 120) and 0xFFFFFF)
+        assertEquals("label does not cross the column gap", 0x1C1C1C, scrolledImage.getRGB(355, 120) and 0xFFFFFF)
         assertTrue("long label reaches the truncation area", containsInk(scrolledImage, 280, 108, 330, 132))
     }
 

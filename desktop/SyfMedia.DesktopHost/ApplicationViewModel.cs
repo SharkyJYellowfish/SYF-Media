@@ -348,7 +348,7 @@ public sealed class ApplicationViewModel : ObservableObject
     public async Task OnContainerReadyAsync(IntPtr container, int width, int height)
     {
         _container = container;
-        HostTrace.Event("host", $"applet container hwnd={container} client={width}x{height}");
+        HostTrace.TraceStartup(() => $"applet container hwnd={container} client={width}x{height}");
         if (IsApplet)
         {
             await CompleteAppletShowAsync("HwndHost container ready");
@@ -366,7 +366,7 @@ public sealed class ApplicationViewModel : ObservableObject
     /// </remarks>
     public async Task HideAppletAsync(string reason = "host Back")
     {
-        HostTrace.Event("host", "navigation hide applet " + reason);
+        HostTrace.TraceNavigation(() => "navigation hide applet " + reason);
         await _connection.HideSurfaceAsync(reason);
         IsApplet = false;
         _commandStatus = "";
@@ -387,7 +387,7 @@ public sealed class ApplicationViewModel : ObservableObject
         OnPropertyChanged(nameof(Status));
         if (_container == IntPtr.Zero)
         {
-            HostTrace.Event("host", "applet surface deferred until HwndHost is sized");
+            HostTrace.TraceStartup(() => "applet surface deferred until HwndHost is sized");
             return;
         }
 

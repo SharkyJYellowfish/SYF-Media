@@ -20,6 +20,8 @@
 package com.screamingyellowfish.media.applet.desktop.playback
 
 import com.screamingyellowfish.media.applet.desktop.DesktopTrace
+import com.screamingyellowfish.media.applet.desktop.playbackTraceLevel
+import com.screamingyellowfish.media.applet.desktop.tracePlayback
 import uk.co.caprica.vlcj.factory.MediaPlayerFactory
 import uk.co.caprica.vlcj.factory.discovery.NativeDiscovery
 import uk.co.caprica.vlcj.log.LogEventListener
@@ -312,7 +314,7 @@ internal class VlcAudioSession : AudioSession {
                 log.addLogListener(redactingLog)
             }
             player = created.mediaPlayers().newMediaPlayer()
-            DesktopTrace.event("playback libvlc ready", "pluginsCache=disabled ipv4TimeoutMs=$ATTEMPT_TIMEOUT_MS")
+            tracePlayback("playback libvlc ready") { "pluginsCache=disabled ipv4TimeoutMs=$ATTEMPT_TIMEOUT_MS" }
             null
         } catch (ex: Exception) {
             release()
@@ -508,7 +510,7 @@ internal class VlcAudioSession : AudioSession {
         val audio = player?.audio() ?: return
         if (muted) {
             audio.setMute(true)
-            DesktopTrace.event("playback audio", "when=$whenLabel level=$level mute=true heard=${audio.volume()}")
+            tracePlayback("playback audio") { "when=$whenLabel level=$level mute=true heard=${audio.volume()}" }
             return
         }
         val applied = audio.setVolume(level)
@@ -517,10 +519,9 @@ internal class VlcAudioSession : AudioSession {
         if (heard == 0 && level > 0) {
             audio.setVolume(level)
         }
-        DesktopTrace.event(
-            "playback audio",
-            "when=$whenLabel level=$level heard=${audio.volume()} mute=${audio.isMute()} applied=$applied",
-        )
+        tracePlayback("playback audio") {
+            "when=$whenLabel level=$level heard=${audio.volume()} mute=${audio.isMute()} applied=$applied"
+        }
     }
 
     /**
@@ -534,6 +535,9 @@ internal class VlcAudioSession : AudioSession {
      * @param whenLabel `playing` or `after-2s`.
      */
     private fun logAudio(mediaPlayer: MediaPlayer, whenLabel: String) {
+        if (playbackTraceLevel <= 0) {
+            return
+        }
         try {
             val audio = mediaPlayer.audio()
             val stats: MediaStatistics = mediaPlayer.media().info().statistics()
@@ -653,12 +657,11 @@ internal class VlcAudioSession : AudioSession {
         }
         val source = playbackTrackSource(artist, title, nowPlaying, icy, stationName)
         val text = playbackTrackText(artist, title, nowPlaying, icy, stationName)
-        DesktopTrace.event(
-            "playback metadata",
+        tracePlayback("playback metadata") {
             "type=$type artist=${present(artist)} title=${present(title)} nowPlaying=${present(nowPlaying)} " +
                 "titleIsStation=${sameStation(title, stationName)} nowPlayingIsStation=${sameStation(nowPlaying, stationName)} " +
-                "displayed=$source artwork=${if (artwork.isEmpty()) 0 else 1} streamUrl=${if (icyArt.isEmpty()) 0 else 1}",
-        )
+                "displayed=$source artwork=${if (artwork.isEmpty()) 0 else 1} streamUrl=${if (icyArt.isEmpty()) 0 else 1}"
+        }
         listener?.onNowPlaying(
             generation,
             text,

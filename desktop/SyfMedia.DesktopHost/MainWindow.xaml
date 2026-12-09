@@ -11,6 +11,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:local="clr-namespace:SyfMedia.DesktopHost"
         Title="SYF Media Desktop Host"
+        Icon="pack://application:,,,/Assets/syf.ico"
         SizeToContent="WidthAndHeight"
         ResizeMode="CanMinimize"
         WindowStartupLocation="CenterScreen">
@@ -441,16 +442,45 @@
                          local:TextBoxAutoScroll.IsEnabled="True"/>
 
                 <TextBlock DockPanel.Dock="Top" Margin="0,0,0,4" FontWeight="SemiBold" Text="Diagnostics"/>
-                <TextBox Height="88"
-                         IsReadOnly="True"
-                         IsReadOnlyCaretVisible="True"
-                         AcceptsReturn="True"
-                         TextWrapping="Wrap"
-                         VerticalScrollBarVisibility="Auto"
-                         HorizontalScrollBarVisibility="Auto"
+                <TextBlock DockPanel.Dock="Top"
+                           Margin="0,0,0,4"
+                           TextWrapping="Wrap"
+                           Foreground="#6B4E00"
+                           Text="{Binding OmissionNotice}"
+                           Visibility="{Binding HasOmission, Converter={StaticResource BooleanToVisibility}}"/>
+                <ListBox x:Name="DiagnosticList"
+                         ItemsSource="{Binding Entries}"
+                         SelectionMode="Extended"
+                         VirtualizingPanel.IsVirtualizing="True"
+                         VirtualizingPanel.VirtualizationMode="Recycling"
+                         ScrollViewer.CanContentScroll="True"
+                         ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                         ScrollViewer.VerticalScrollBarVisibility="Auto"
                          FontFamily="Consolas"
-                         Text="{Binding DiagnosticLog, Mode=OneWay}"
-                         local:TextBoxAutoScroll.IsEnabled="True"/>
+                         FontSize="12"
+                         IsVisibleChanged="DiagnosticList_IsVisibleChanged"
+                         PreviewKeyDown="DiagnosticList_PreviewKeyDown">
+                    <ListBox.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <VirtualizingStackPanel VirtualizingPanel.IsVirtualizing="True"
+                                                    VirtualizingPanel.VirtualizationMode="Recycling"/>
+                        </ItemsPanelTemplate>
+                    </ListBox.ItemsPanel>
+                    <ListBox.ItemContainerStyle>
+                        <Style TargetType="ListBoxItem">
+                            <Setter Property="HorizontalContentAlignment" Value="Left"/>
+                            <Setter Property="Padding" Value="2,0"/>
+                        </Style>
+                    </ListBox.ItemContainerStyle>
+                    <ListBox.ItemTemplate>
+                        <DataTemplate>
+                            <TextBlock Text="{Binding Text}"
+                                       FontFamily="Consolas"
+                                       FontSize="12"
+                                       TextWrapping="NoWrap"/>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
             </DockPanel>
         </TabItem>
     </TabControl>

@@ -22,6 +22,7 @@
  */
 package com.screamingyellowfish.media.applet.desktop.radio
 
+import com.screamingyellowfish.media.applet.desktop.directoryTraceLevel
 import com.screamingyellowfish.media.engine.StationDirectory
 import com.screamingyellowfish.media.engine.StationFetchResult
 import java.io.IOException
@@ -72,6 +73,17 @@ internal class RadioBrowserDirectory(
      */
     private val sleeper: (Long) -> Unit = { ms -> Thread.sleep(ms) },
 ) : StationDirectory {
+    /**
+     * Forwards [name] to [trace]. [detail] runs only when [directoryTraceLevel] is positive,
+     * or when [name] is the terminal directory failure.
+     */
+    private inline fun traced(name: String, detail: () -> String) {
+        if (directoryTraceLevel <= 0 && name != "directory terminal failure") {
+            return
+        }
+        trace(name, detail())
+    }
+
     // The JDK negative-answer cache is process-wide. Clear it before the first lookup.
     init {
         releaseNegativeDnsCache()
@@ -109,10 +121,9 @@ internal class RadioBrowserDirectory(
             val hadHosts = discovered.isNotEmpty() || working.isNotEmpty()
             discovered = emptyList()
             working = emptyList()
-            trace(
-                "directory failure state reset",
-                "hostsCleared=$hadHosts negativeDnsTtl=0 cacheCleared=$cleared",
-            )
+            traced("directory failure state reset") {
+                "hostsCleared=$hadHosts negativeDnsTtl=0 cacheCleared=$cleared"
+            }
         }
     }
 
@@ -147,12 +158,9 @@ internal class RadioBrowserDirectory(
         limit: Int,
         cancelled: () -> Boolean,
     ): StationFetchResult {
-        trace(
-            "directory request start",
-            "country=$countryCode offset=$offset limit=$limit",
-        )
+        traced("directory request start") { "country=$countryCode offset=$offset limit=$limit" }
         if (cancelled()) {
-            trace("directory cancelled", "country=$countryCode offset=$offset")
+            traced("directory cancelled") { "country=$countryCode offset=$offset" }
             throw CancellationException("Station directory request cancelled.")
         }
         var lastError: Exception? = null
@@ -167,26 +175,23 @@ internal class RadioBrowserDirectory(
             }
             val selected = selectHost(attempt)
             if (previousHost != null && previousHost != selected.host) {
-                trace(
-                    "directory failover",
-                    "from=$previousHost to=${selected.host} source=${selected.source} attempt=${attempt + 1}",
-                )
+                traced("directory failover") {
+                    "from=$previousHost to=${selected.host} source=${selected.source} attempt=${attempt + 1}"
+                }
             }
             previousHost = selected.host
             val started = System.nanoTime()
             try {
-                trace(
-                    "directory attempt",
-                    "attempt=${attempt + 1}/${NetworkRetry.MaxAttempts} host=${selected.host} source=${selected.source} country=$countryCode offset=$offset limit=$limit",
-                )
+                traced("directory attempt") {
+                    "attempt=${attempt + 1}/${NetworkRetry.MaxAttempts} host=${selected.host} source=${selected.source} country=$countryCode offset=$offset limit=$limit"
+                }
                 val body = get(selected.host, countryCode, offset, limit, cancelled)
                 val parsed = RadioBrowserJson.parse(body)
                 val durationMs = (System.nanoTime() - started) / 1_000_000L
                 rememberWorking(selected.host)
-                trace(
-                    "directory result",
-                    "country=$countryCode host=${selected.host} attempt=${attempt + 1} raw=${parsed.rawCount} unique=${parsed.stations.size} durationMs=$durationMs",
-                )
+                traced("directory result") {
+                    "country=$countryCode host=${selected.host} attempt=${attempt + 1} raw=${parsed.rawCount} unique=${parsed.stations.size} durationMs=$durationMs"
+                }
                 return StationFetchResult(server = selected.host, stations = parsed.stations, rawCount = parsed.rawCount)
             } catch (ex: CancellationException) {
                 throw ex
@@ -194,19 +199,15 @@ internal class RadioBrowserDirectory(
                 lastError = ex
                 val durationMs = (System.nanoTime() - started) / 1_000_000L
                 val retry = NetworkRetry.shouldRetry(ex) && attempt + 1 < NetworkRetry.MaxAttempts
-                trace(
-                    "directory failed",
-                    "host=${selected.host} source=${selected.source} country=$countryCode attempt=${attempt + 1} durationMs=$durationMs retry=$retry ${safe(ex)}",
-                )
+                traced("directory failed") {
+                    "host=${selected.host} source=${selected.source} country=$countryCode attempt=${attempt + 1} durationMs=$durationMs retry=$retry ${safe(ex)}"
+                }
                 invalidateOnFailure(selected.host, ex)
                 if (!retry) {
                     throw ex
                 }
                 val wait = NetworkRetry.waitMs(ex, attempt)
-                trace(
-                    "directory retry",
-                    "reason=${ex::class.simpleName} delayMs=$wait negativeDnsTtl=0",
-                )
+                traced("directory retry") { "reason=${ex::class.simpleName} delayMs=$wait negativeDnsTtl=0" }
                 sleeper(wait)
             }
         }
@@ -232,44 +233,39 @@ internal class RadioBrowserDirectory(
             // then one live lookup. Empty or thrown lookup is not cached; the round-robin name is the candidate.
             val known = when {
                 discovered.isNotEmpty() -> {
-                    trace(
-                        "directory app-cache hit",
-                        "kind=discovered count=${discovered.size} hosts=${discovered.joinToString()}",
-                    )
+                    traced("directory app-cache hit") {
+                        "kind=discovered count=${discovered.size} hosts=${discovered.joinToString()}"
+                    }
                     discovered
                 }
                 working.isNotEmpty() -> {
-                    trace(
-                        "directory app-cache hit",
-                        "kind=http-success count=${working.size} hosts=${working.joinToString()}",
-                    )
+                    traced("directory app-cache hit") {
+                        "kind=http-success count=${working.size} hosts=${working.joinToString()}"
+                    }
                     working
                 }
                 else -> {
-                    trace("directory app-cache miss", "kind=discovered srv=${RadioBrowserDiscovery.SrvName}")
+                    traced("directory app-cache miss") { "kind=discovered srv=${RadioBrowserDiscovery.SrvName}" }
                     val started = System.nanoTime()
                     val found = try {
                         discover()
                     } catch (ex: Exception) {
-                        trace(
-                            "directory resolver failed",
-                            "source=srv ${safe(ex)} durationMs=${(System.nanoTime() - started) / 1_000_000L}",
-                        )
+                        traced("directory resolver failed") {
+                            "source=srv ${safe(ex)} durationMs=${(System.nanoTime() - started) / 1_000_000L}"
+                        }
                         emptyList()
                     }
                     val durationMs = (System.nanoTime() - started) / 1_000_000L
                     if (found.isNotEmpty()) {
                         discovered = found
-                        trace(
-                            "directory resolver result",
-                            "source=srv count=${found.size} hosts=${found.joinToString()} durationMs=$durationMs cached=true",
-                        )
+                        traced("directory resolver result") {
+                            "source=srv count=${found.size} hosts=${found.joinToString()} durationMs=$durationMs cached=true"
+                        }
                         found
                     } else {
-                        trace(
-                            "directory resolver result",
-                            "source=srv count=0 durationMs=$durationMs cached=false bootstrap=${RadioBrowserDiscovery.RoundRobinHost}",
-                        )
+                        traced("directory resolver result") {
+                            "source=srv count=0 durationMs=$durationMs cached=false bootstrap=${RadioBrowserDiscovery.RoundRobinHost}"
+                        }
                         RadioBrowserDiscovery.bootstrapHosts()
                     }
                 }
@@ -280,7 +276,7 @@ internal class RadioBrowserDirectory(
                 working.isNotEmpty() -> "http-success"
                 else -> "bootstrap"
             }
-            trace("directory server select", "host=$host source=$source attempt=${attempt + 1}")
+            traced("directory server select") { "host=$host source=$source attempt=${attempt + 1}" }
             return SelectedHost(host, source)
         }
     }
@@ -298,7 +294,7 @@ internal class RadioBrowserDirectory(
                 return
             }
             working = (working + host).distinct()
-            trace("directory working host cached", "kind=http-success host=$host")
+            traced("directory working host cached") { "kind=http-success host=$host" }
         }
     }
 
@@ -320,10 +316,9 @@ internal class RadioBrowserDirectory(
             discovered = discovered.filterNot { it.equals(host, ignoreCase = true) }
             working = working.filterNot { it.equals(host, ignoreCase = true) }
             if (beforeDiscovered != discovered || beforeWorking != working) {
-                trace(
-                    "directory app-cache invalidate",
-                    "host=$host reason=${error::class.simpleName} discovered=${discovered.size} working=${working.size}",
-                )
+                traced("directory app-cache invalidate") {
+                    "host=$host reason=${error::class.simpleName} discovered=${discovered.size} working=${working.size}"
+                }
             }
         }
     }

@@ -188,13 +188,14 @@ internal sealed class EngineSession : IDisposable
         var diagnosticJvm = Environment.GetEnvironmentVariable("SYF_DIAG_JVM");
         if (!string.IsNullOrWhiteSpace(diagnosticJvm))
         {
-            HostTrace.Event("host", "diagnostic jvm args " + diagnosticJvm);
+            HostTrace.TraceStartup(() => "diagnostic jvm args " + diagnosticJvm);
             foreach (var arg in diagnosticJvm.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
             {
                 startInfo.ArgumentList.Add(arg);
             }
         }
 
+        RunProfile.ApplyTo(startInfo);
         startInfo.ArgumentList.Add("-Dfile.encoding=UTF-8");
         startInfo.ArgumentList.Add("-Dstdout.encoding=UTF-8");
         startInfo.ArgumentList.Add("-Dstderr.encoding=UTF-8");
@@ -210,7 +211,7 @@ internal sealed class EngineSession : IDisposable
         _process.EnableRaisingEvents = true;
         _process.Exited += OnProcessExited;
 
-        HostTrace.Event("host", $"starting {_settings.AppletMainClass} jars={jars.Length} java={javaExecutable}");
+        HostTrace.TraceStartup(() => $"starting {_settings.AppletMainClass} jars={jars.Length} java={javaExecutable}");
         ReportStage("launching-java", null, null);
 
         try
@@ -226,9 +227,10 @@ internal sealed class EngineSession : IDisposable
         }
 
         ProcessId = _process.Id;
+        RunProfile.AttachChild(_process);
         _process.StandardInput.NewLine = "\n";
         _process.StandardInput.AutoFlush = true;
-        HostTrace.Event("host", $"process started pid={ProcessId}");
+        HostTrace.TraceStartup(() => $"process started pid={ProcessId}");
         var handshakeDeadline = Stopwatch.GetTimestamp() + StopwatchTicks(StartupTimeout);
         ReportStage("java-started", handshakeDeadline, null);
 
@@ -272,7 +274,7 @@ internal sealed class EngineSession : IDisposable
             // Later exits are unexpected. Startup exits above are reported as EngineStartException instead.
             _acceptUnexpectedExit = true;
             ReportStage("protocol-ready", null, null);
-            HostTrace.Event("host", $"handshake listening accepted pid={ProcessId}");
+            HostTrace.TraceStartup(() => $"handshake listening accepted pid={ProcessId}");
             return;
         }
 
@@ -436,7 +438,7 @@ internal sealed class EngineSession : IDisposable
     {
         lock (_gate)
         {
-            HostTrace.Event("host", $"stop requested reason={reason} alreadyStopping={_stopTask is not null}");
+            HostTrace.TraceStartup(() => $"stop requested reason={reason} alreadyStopping={_stopTask is not null}");
             _stopTask ??= StopCoreAsync(reason);
             return _stopTask;
         }
@@ -487,10 +489,10 @@ internal sealed class EngineSession : IDisposable
     {
         _acceptUnexpectedExit = false;
         FailPending(new IOException("Kotlin session is stopping: " + reason));
-        HostTrace.Event("host", $"stop begin reason={reason} hasExited={_process.HasExited}");
+        HostTrace.TraceStartup(() => $"stop begin reason={reason} hasExited={_process.HasExited}");
         if (_process.HasExited)
         {
-            HostTrace.Event("host", "stop already exited code=" + ExitCodeText());
+            HostTrace.TraceStartup(() => "stop already exited code=" + ExitCodeText());
             return;
         }
 
@@ -498,7 +500,7 @@ internal sealed class EngineSession : IDisposable
         {
             // The applet treats end of stdin as shutdown. The grace period gives that path time to exit before Kill.
             _process.StandardInput.Close();
-            HostTrace.Event("host", "stdin closed");
+            HostTrace.TraceStartup(() => "stdin closed");
         }
         catch (Exception ex)
         {
@@ -509,7 +511,7 @@ internal sealed class EngineSession : IDisposable
         try
         {
             await _process.WaitForExitAsync(grace.Token);
-            HostTrace.Event("host", "exited after stdin close code=" + ExitCodeText());
+            HostTrace.TraceStartup(() => "exited after stdin close code=" + ExitCodeText());
             return;
         }
         catch (OperationCanceledException)
@@ -562,7 +564,7 @@ internal sealed class EngineSession : IDisposable
 
             if (line == "applet-desktop: request-hide")
             {
-                HostTrace.Event("host", "online radio Back requested hide-surface");
+                HostTrace.TraceNavigation(() => "online radio Back requested hide-surface");
                 HideRequested?.Invoke();
                 continue;
             }
@@ -586,7 +588,7 @@ internal sealed class EngineSession : IDisposable
                 }
 
                 ChildHandle = child;
-                HostTrace.Event("host", $"handshake received child={child} parent={match.Groups["parent"].Value} pid={_process.Id}");
+                HostTrace.TraceStartup(() => $"handshake received child={child} parent={match.Groups["parent"].Value} pid={_process.Id}");
                 ChildReady?.Invoke(child);
                 continue;
             }
@@ -678,7 +680,7 @@ internal sealed class EngineSession : IDisposable
     private void OnProcessExited(object? sender, EventArgs e)
     {
         var code = TryExitCode();
-        HostTrace.Event("host", "Exited event code=" + ExitCodeText(code) + " acceptUnexpected=" + _acceptUnexpectedExit);
+        HostTrace.TraceStartup(() => "Exited event code=" + ExitCodeText(code) + " acceptUnexpected=" + _acceptUnexpectedExit);
         if (!_acceptUnexpectedExit)
         {
             return;

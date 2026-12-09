@@ -100,7 +100,7 @@ public sealed class AppletHwndHost : HwndHost
             throw new InvalidOperationException("The applet host HWND was not created. lastError=" + error);
         }
 
-        HostTrace.Event("host", $"SyfAppletHost created hwnd={_container} {width}x{height}");
+        HostTrace.TraceStartup(() => $"SyfAppletHost created hwnd={_container} {width}x{height}");
 
         return new HandleRef(this, _container);
     }

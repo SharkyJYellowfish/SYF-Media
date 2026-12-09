@@ -20,6 +20,13 @@ import java.net.HttpURLConnection
 import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * Avatar trace gate. 0 emits nothing. Any positive value emits the existing artwork lines.
+ * Station logos, playback, and profiling do not read this.
+ */
+internal var avatarTraceLevel: Int = 0
+
 /**
  * Player artwork bound to the current title. An ICY StreamUrl is not album art,
  * including when the player repeats that same address as its artwork field.
@@ -495,13 +502,15 @@ internal class AlbumCatalog(
         when (decision) {
             is CatalogDecision.Matched -> {
                 cache.write(key, CATALOG_SIGNATURE, decision.bytes)
-                DesktopTrace.event(
-                    "playback artwork",
-                    "result=matched source=catalog match=${decision.match} recording=${decision.recordingId} release=${decision.releaseId}",
-                )
+                if (avatarTraceLevel > 0) {
+                    DesktopTrace.event(
+                        "playback artwork",
+                        "result=matched source=catalog match=${decision.match} recording=${decision.recordingId} release=${decision.releaseId}",
+                    )
+                }
             }
             is CatalogDecision.Rejected -> {
-                if (decision.reason != "cancelled") {
+                if (decision.reason != "cancelled" && avatarTraceLevel > 0) {
                     DesktopTrace.event(
                         "playback artwork",
                         "result=absent reason=${decision.reason} source=catalog",
@@ -669,7 +678,7 @@ internal class AlbumCatalog(
             return FrontResult.Missing
         }
         for (leaf in listOf("front-250", "front")) {
-            if (leaf == "front") {
+            if (leaf == "front" && avatarTraceLevel > 0) {
                 DesktopTrace.event("catalog artwork", "fallback=front")
             }
             val fetched = fetchBudget(
@@ -727,15 +736,17 @@ internal class AlbumCatalog(
             val fetched = pacedFetch(url, cancelled, slot)
             last = fetched
             val retry = catalogRetryable(fetched) && attempt + 1 < NetworkRetry.MaxAttempts
-            val reason = fetched.error.ifBlank { "status=${fetched.status}" }
-            DesktopTrace.event(
-                "catalog attempt",
-                "operation=$operation attempt=${attempt + 1}/${NetworkRetry.MaxAttempts} retry=$retry reason=$reason",
-            )
+            if (avatarTraceLevel > 0) {
+                val reason = fetched.error.ifBlank { "status=${fetched.status}" }
+                DesktopTrace.event(
+                    "catalog attempt",
+                    "operation=$operation attempt=${attempt + 1}/${NetworkRetry.MaxAttempts} retry=$retry reason=$reason",
+                )
+            }
             if (!retry) {
                 // The per-attempt line already recorded this try. The summary is
                 // only for a retryable result that stopped because the budget ended.
-                if (catalogRetryable(fetched)) {
+                if (catalogRetryable(fetched) && avatarTraceLevel > 0) {
                     DesktopTrace.event(
                         "catalog attempt",
                         "operation=$operation result=failed attempts=${NetworkRetry.MaxAttempts}",

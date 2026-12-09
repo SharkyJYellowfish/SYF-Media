@@ -32,9 +32,10 @@ internal object DesktopRuntime {
     val engine = Engine()
 
     /**
-     * One audio-only player for this process. Station selection starts it.
-     * Back, country browsing, and hiding the surface do not. Stdin closing
-     * releases it, which is the process shutdown path.
+     * One audio-only player for this process. [run] schedules native preparation
+     * on its worker before a station is selected. Selection reuses that session.
+     * Back, country browsing, and hiding the surface do not start a stream.
+     * Stdin closing releases it, which is the process shutdown path.
      */
     val playback = StationPlayback(sessions = { VlcAudioSession() })
 
@@ -68,15 +69,18 @@ internal object DesktopRuntime {
         System.setProperty("sun.java2d.uiScale", "1")
         System.setProperty("sun.awt.noerasebackground", "true")
         System.setProperty("skiko.renderApi", "SOFTWARE")
-        DesktopTrace.event("runtime properties set")
+        traceStartup("runtime properties set")
         DesktopTrace.progress("runtime-configured")
 
         val reader = System.`in`.bufferedReader(StandardCharsets.UTF_8)
-        DesktopTrace.event("protocol listening")
+        traceStartup("protocol listening")
         System.err.println("applet-desktop: listening")
         System.err.flush()
         StartupWarmup.start()
         StartupProfiler.startIfEnabled()
+        // Returns on this thread immediately. The playback worker constructs the
+        // one libvlc session. Listening, embed, and directory loads do not wait.
+        playback.prepare()
 
         // The protocol thread is this one. UI work inside a command is handed to the EDT.
         while (true) {
@@ -91,7 +95,7 @@ internal object DesktopRuntime {
             }
         }
 
-        DesktopTrace.event("stdin closed; shutting down")
+        traceStartup("stdin closed; shutting down")
         playback.release()
         EmbeddedHost.shutdown()
         exitProcess(0)
@@ -127,12 +131,12 @@ internal object DesktopRuntime {
         return when (request.command) {
             "embed" -> embed(request.id, request.argument)
             "hide-surface" -> {
-                DesktopTrace.event("hide-surface requested")
+                traceStartup("hide-surface requested")
                 invokeUi { EmbeddedHost.hide() }
                 ProtocolResponse(id = request.id, success = true, message = "")
             }
             "show-surface" -> {
-                DesktopTrace.event("show-surface requested")
+                traceStartup("show-surface requested")
                 invokeUi { EmbeddedHost.show() }
                 ProtocolResponse(id = request.id, success = true, message = "")
             }
@@ -156,7 +160,7 @@ internal object DesktopRuntime {
     private fun embed(id: String, argument: String): ProtocolResponse {
         val parentHwnd = argument.toLongOrNull()
             ?: return ProtocolResponse(id = id, success = false, message = "embed argument is not an HWND.")
-        DesktopTrace.event("embed requested", "parent=$parentHwnd")
+        traceStartup("embed requested") { "parent=$parentHwnd" }
         return try {
             val child = invokeUi { EmbeddedHost.ensureEmbedded(parentHwnd) }
             ProtocolResponse(id = id, success = true, message = "child=$child")

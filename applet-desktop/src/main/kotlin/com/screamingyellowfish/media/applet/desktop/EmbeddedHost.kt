@@ -52,10 +52,7 @@ internal object EmbeddedHost {
     fun ensureEmbedded(parent: Long): Long {
         StartupWarmup.ensureNativeAndAwt()
         val parentSize = NativeWindows.clientSize(parent)
-        DesktopTrace.event(
-            "AWT UI creation",
-            "parent=$parent client=${parentSize.width}x${parentSize.height}",
-        )
+        traceStartup("AWT UI creation") { "parent=$parent client=${parentSize.width}x${parentSize.height}" }
         if (parentSize.width < 32 || parentSize.height < 32) {
             throw IllegalStateException(
                 "Host container is ${parentSize.width}x${parentSize.height}; refusing to embed a degenerate surface.",
@@ -64,17 +61,17 @@ internal object EmbeddedHost {
 
         // Create the frame once. addNotify realizes the peer so SetParent can run before a top-level show.
         if (frame == null) {
-            DesktopTrace.event("before ComposePanel creation")
-            val created = DesktopTrace.span("AppletView construction") {
+            traceStartup("before ComposePanel creation")
+            val created = DesktopTrace.span("AppletView construction", trace = startupTraceLevel > 0) {
                 AppletView()
             }
             view = created
             val panel = created.component
-            DesktopTrace.event("after ComposePanel creation and content assignment")
+            traceStartup("after ComposePanel creation and content assignment")
             panel.preferredSize = Dimension(parentSize.width, parentSize.height)
             panel.size = Dimension(parentSize.width, parentSize.height)
 
-            val window = DesktopTrace.span("JFrame construction") {
+            val window = DesktopTrace.span("JFrame construction", trace = startupTraceLevel > 0) {
                 JFrame().apply {
                     isUndecorated = true
                     isResizable = false
@@ -84,34 +81,36 @@ internal object EmbeddedHost {
                     layout = BorderLayout()
                 }
             }
-            DesktopTrace.span("JFrame add ComposePanel") {
+            DesktopTrace.span("JFrame add ComposePanel", trace = startupTraceLevel > 0) {
                 window.contentPane.add(panel, BorderLayout.CENTER)
                 window.size = Dimension(parentSize.width, parentSize.height)
             }
-            DesktopTrace.span("JFrame addNotify") {
+            DesktopTrace.span("JFrame addNotify", trace = startupTraceLevel > 0) {
                 window.addNotify()
             }
             StartupProfiler.finishAsync()
             frame = window
-            childHwnd = DesktopTrace.span("hwndOf") {
+            childHwnd = DesktopTrace.span("hwndOf", trace = startupTraceLevel > 0) {
                 NativeWindows.hwndOf(window)
             }
         }
 
         val window = frame ?: throw IllegalStateException("Compose frame was not created.")
         val panel = view?.component ?: throw IllegalStateException("Compose panel was not created.")
-        DesktopTrace.span("describe before-parent") {
-            DesktopTrace.event(NativeWindows.describe("before-parent", childHwnd))
+        if (startupTraceLevel > 0) {
+            DesktopTrace.span("describe before-parent") {
+                DesktopTrace.event(NativeWindows.describe("before-parent", childHwnd))
+            }
         }
-        DesktopTrace.event("before parenting", "child=$childHwnd parent=$parent")
-        DesktopTrace.span("attachAsChild") {
+        traceStartup("before parenting") { "child=$childHwnd parent=$parent" }
+        DesktopTrace.span("attachAsChild", trace = startupTraceLevel > 0) {
             NativeWindows.attachAsChild(childHwnd, parent)
         }
-        DesktopTrace.span("fitToParent") {
+        DesktopTrace.span("fitToParent", trace = startupTraceLevel > 0) {
             NativeWindows.fitToParent(childHwnd, parent)
         }
         val fitted = NativeWindows.clientSize(parent)
-        DesktopTrace.span("AWT size after parent") {
+        DesktopTrace.span("AWT size after parent", trace = startupTraceLevel > 0) {
             window.size = Dimension(fitted.width, fitted.height)
             panel.size = Dimension(fitted.width, fitted.height)
             window.isVisible = true
@@ -121,11 +120,10 @@ internal object EmbeddedHost {
             NativeWindows.setVisible(childHwnd, true)
         }
         parentHwnd = parent
-        DesktopTrace.event("after parenting", NativeWindows.describe("after-parent", childHwnd))
-        DesktopTrace.event(
-            "compose layout",
-            "panel=${panel.width}x${panel.height} frame=${window.width}x${window.height}",
-        )
+        if (startupTraceLevel > 0) {
+            DesktopTrace.event("after parenting", NativeWindows.describe("after-parent", childHwnd))
+        }
+        traceStartup("compose layout") { "panel=${panel.width}x${panel.height} frame=${window.width}x${window.height}" }
 
         val pid = ProcessHandle.current().pid()
         val owner = NativeWindows.processIdOf(childHwnd)
@@ -137,7 +135,7 @@ internal object EmbeddedHost {
                 "Compose surface is ${panel.width}x${panel.height} in a ${fitted.width}x${fitted.height} parent.",
             )
         }
-        DesktopTrace.event("ready handshake sent", "child=$childHwnd parent=$parent pid=$pid")
+        traceStartup("ready handshake sent") { "child=$childHwnd parent=$parent pid=$pid" }
         println("applet-desktop: ready child=$childHwnd parent=$parent pid=$pid")
         System.out.flush()
         return childHwnd
@@ -172,7 +170,8 @@ internal object EmbeddedHost {
      * A dispose failure is traced and does not stop the rest of the cleanup.
      */
     fun shutdown() {
-        DesktopTrace.event("EmbeddedHost shutdown")
+        traceStartup("EmbeddedHost shutdown")
+        ProfileSession.finish()
         StartupProfiler.shutdown()
         try {
             frame?.dispose()

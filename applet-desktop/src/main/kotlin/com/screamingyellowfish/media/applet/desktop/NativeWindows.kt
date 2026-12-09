@@ -104,13 +104,11 @@ internal object NativeWindows {
         next = next and WsSysMenu.inv()
         next = next or WsChild or WsVisible or WsClipSiblings or WsClipChildren
         user.SetWindowLongPtr(child, WinUser.GWL_STYLE, Pointer.createConstant(next))
-        DesktopTrace.win32("SetWindowLongPtr", true, "style=0x${next.toString(16)}")
+        DesktopTrace.win32("SetWindowLongPtr", true) { "style=0x${next.toString(16)}" }
         val attachedParent = user.SetParent(child, parent)
-        DesktopTrace.win32(
-            "SetParent",
-            attachedParent != null,
-            "child=$childHwnd parent=$parentHwnd previous=${attachedParent?.let { Pointer.nativeValue(it.pointer) }}",
-        )
+        DesktopTrace.win32("SetParent", attachedParent != null) {
+            "child=$childHwnd parent=$parentHwnd previous=${attachedParent?.let { Pointer.nativeValue(it.pointer) }}"
+        }
         // SetParent's return is the previous parent. GetParent must be the host HWND.
         val attached = user.GetParent(child)
         if (attached == null || Pointer.nativeValue(attached.pointer) != parentHwnd) {
@@ -132,7 +130,7 @@ internal object NativeWindows {
         }
         val command = if (visible) WinUser.SW_SHOW else WinUser.SW_HIDE
         val ok = User32.INSTANCE.ShowWindow(hwnd(hwndValue), command)
-        DesktopTrace.win32("ShowWindow", ok, "hwnd=$hwndValue visible=$visible")
+        DesktopTrace.win32("ShowWindow", ok) { "hwnd=$hwndValue visible=$visible" }
     }
 
     /**
@@ -173,7 +171,7 @@ internal object NativeWindows {
             size.height,
             SwpFrameChanged or SwpShowWindow or SwpNoZOrder,
         )
-        DesktopTrace.win32("SetWindowPos", ok, "child=$childHwnd ${size.width}x${size.height}")
+        DesktopTrace.win32("SetWindowPos", ok) { "child=$childHwnd ${size.width}x${size.height}" }
     }
 
     /**

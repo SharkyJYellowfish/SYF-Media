@@ -1,0 +1,122 @@
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <!--
+    Desktop applet build. Visual Studio loads this file through the Common
+    Project System factory registered for *.msbuildproj. The WPF host references
+    this project and does not invoke Gradle itself.
+
+    Build and Rebuild call the repository wrapper. Gradle then decides which
+    tasks are out of date. Debug and Release run the same production
+    :applet-desktop:installDist task. That task builds engine-core and
+    engine-desktop through the existing project graph and writes
+    applet-desktop/build/install/applet-desktop. It does not compile tests
+    and it does not build the Android app.
+
+    Clean deletes the build directories of those three modules only.
+    A normal Build does not clean.
+
+    DisableFastUpToDateCheck makes Visual Studio call this project on every
+    requested build. DesignTimeBuild skips Gradle, so project load and
+    IntelliSense do not launch a build.
+
+    Visual Studio's project system refuses to open an .msbuildproj that does
+    not import Microsoft.Managed.DesignTime.targets. That file ships with
+    Visual Studio, not with the dotnet SDK. The import is skipped when the
+    file is absent so command-line builds still run. No-op targets below
+    satisfy design-time dependencies without compiling C# or producing an
+    assembly.
+  -->
+
+  <PropertyGroup>
+    <Configuration Condition="'$(Configuration)' == ''">Debug</Configuration>
+    <Platform Condition="'$(Platform)' == ''">AnyCPU</Platform>
+    <ProjectName>SYF-Media Kotlin / Gradle</ProjectName>
+    <DisableFastUpToDateCheck>true</DisableFastUpToDateCheck>
+    <RepoRoot>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..'))</RepoRoot>
+    <GradleWrapper>$(RepoRoot)\gradlew.bat</GradleWrapper>
+  </PropertyGroup>
+
+  <!--
+    Installed at MSBuild\Microsoft\VisualStudio\Managed under Visual Studio.
+    MSBuildBinPath is Current\Bin for that installation. The dotnet SDK layout
+    does not contain this file.
+  -->
+  <PropertyGroup>
+    <ManagedDesignTimeTargets>$([System.IO.Path]::GetFullPath('$(MSBuildBinPath)\..\..\Microsoft\VisualStudio\Managed\Microsoft.Managed.DesignTime.targets'))</ManagedDesignTimeTargets>
+    <ManagedDesignTimeTargets Condition="!Exists('$(ManagedDesignTimeTargets)')">$(MSBuildExtensionsPath)\Microsoft\VisualStudio\Managed\Microsoft.Managed.DesignTime.targets</ManagedDesignTimeTargets>
+  </PropertyGroup>
+  <Import Project="$(ManagedDesignTimeTargets)" Condition="Exists('$(ManagedDesignTimeTargets)')" />
+
+  <!--
+    Design-time targets call these. They are defined by the C# / common
+    targets, which this project does not import. Empty bodies keep project
+    load from failing and do not invoke Gradle.
+  -->
+  <Target Name="CompileDesignTime" />
+  <Target Name="ResolveAssemblyReferences" />
+  <Target Name="ResolveProjectReferences" />
+  <Target Name="PrepareResourceNames" />
+  <Target Name="ComputeIntermediateSatelliteAssemblies" />
+  <Target Name="_GetCopyToOutputDirectoryItemsFromThisProject" />
+  <Target Name="GetSuggestedWorkloads" />
+  <Target Name="ResolveCodeAnalysisRuleSet" />
+
+  <!-- These conditions are how Visual Studio discovers Debug and Release. -->
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)' == 'Debug|AnyCPU'" />
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)' == 'Release|AnyCPU'" />
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)' == 'Debug|Any CPU'" />
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)' == 'Release|Any CPU'" />
+
+  <Target Name="Build" DependsOnTargets="InstallAppletDistribution" />
+
+  <Target Name="Clean" DependsOnTargets="CleanDesktopOutputs" />
+
+  <!-- Clean the desktop modules, then install the applet again. Not used by Build. -->
+  <Target Name="Rebuild" DependsOnTargets="CleanDesktopOutputs;InstallAppletDistribution" />
+
+  <!-- Present so a Visual Studio reference build can ask for an output path without compiling. -->
+  <Target Name="GetTargetPath" />
+
+  <!--
+    The wrapper command is logged at high importance so the Visual Studio
+    Build window shows it at the default verbosity. Gradle's text is repeated
+    the same way. A non-zero exit code fails the build. Arguments are written
+    into the command in this target: a called target does not see them.
+  -->
+  <Target Name="InstallAppletDistribution" Condition="'$(DesignTimeBuild)' != 'true'">
+    <CallTarget Targets="RequireGradleWrapper" />
+    <Message Importance="high" Text="SYF-Media Kotlin / Gradle: &quot;$(GradleWrapper)&quot; :applet-desktop:installDist --console=plain" />
+    <Exec
+      Command="&quot;$(GradleWrapper)&quot; :applet-desktop:installDist --console=plain"
+      WorkingDirectory="$(RepoRoot)"
+      ConsoleToMSBuild="true"
+      IgnoreExitCode="true"
+      IgnoreStandardErrorWarningFormat="true"
+      EchoOff="false">
+      <Output TaskParameter="ConsoleOutput" PropertyName="GradleConsoleOutput" />
+      <Output TaskParameter="ExitCode" PropertyName="GradleExitCode" />
+    </Exec>
+    <Message Importance="high" Text="$(GradleConsoleOutput)" Condition="'$(GradleConsoleOutput)' != ''" />
+    <Error Condition="'$(GradleExitCode)' != '0'" Text="Gradle :applet-desktop:installDist failed with exit code $(GradleExitCode)." />
+  </Target>
+
+  <Target Name="CleanDesktopOutputs" Condition="'$(DesignTimeBuild)' != 'true'">
+    <CallTarget Targets="RequireGradleWrapper" />
+    <Message Importance="high" Text="SYF-Media Kotlin / Gradle: &quot;$(GradleWrapper)&quot; :engine-core:clean :engine-desktop:clean :applet-desktop:clean --console=plain" />
+    <Exec
+      Command="&quot;$(GradleWrapper)&quot; :engine-core:clean :engine-desktop:clean :applet-desktop:clean --console=plain"
+      WorkingDirectory="$(RepoRoot)"
+      ConsoleToMSBuild="true"
+      IgnoreExitCode="true"
+      IgnoreStandardErrorWarningFormat="true"
+      EchoOff="false">
+      <Output TaskParameter="ConsoleOutput" PropertyName="GradleConsoleOutput" />
+      <Output TaskParameter="ExitCode" PropertyName="GradleExitCode" />
+    </Exec>
+    <Message Importance="high" Text="$(GradleConsoleOutput)" Condition="'$(GradleConsoleOutput)' != ''" />
+    <Error Condition="'$(GradleExitCode)' != '0'" Text="Gradle desktop clean failed with exit code $(GradleExitCode)." />
+  </Target>
+
+  <Target Name="RequireGradleWrapper">
+    <Error Condition="!Exists('$(GradleWrapper)')" Text="Gradle wrapper was not found: $(GradleWrapper)" />
+  </Target>
+</Project>

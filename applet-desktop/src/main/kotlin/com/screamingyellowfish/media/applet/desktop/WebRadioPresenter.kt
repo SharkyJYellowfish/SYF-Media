@@ -124,11 +124,11 @@ internal class WebRadioPresenter(
             detail != null &&
             playback.status is PlaybackStatus.Playing &&
             playback.stationId == detail.stationUuid
-        DesktopTrace.event(
-            "navigation select",
-            "id=$itemId success=${result.success} resumed=$resumed ${result.message}",
-        )
+        traceNavigation("navigation select", failed = !result.success) {
+            "id=$itemId success=${result.success} resumed=$resumed ${result.message}"
+        }
         screen = result.screen
+        ProfileSession.mark("screen", result.screen.javaClass.simpleName ?: "screen")
         if (result.success && detail != null && !resumed) {
             val station = engine.stationCatalog.station(detail.stationUuid)
             if (station == null) {
@@ -147,7 +147,7 @@ internal class WebRadioPresenter(
      * Online radio Back. Hides the surface and leaves this JVM and its screen in place.
      */
     fun returnToSource() {
-        DesktopTrace.event("navigation back", "target=wpf-source")
+        traceNavigation("navigation back") { "target=wpf-source" }
         DesktopRuntime.requestHide()
     }
 
@@ -161,7 +161,8 @@ internal class WebRadioPresenter(
     fun back() {
         clearListReturn()
         val result = engine.back()
-        DesktopTrace.event("navigation back", "success=${result.success}")
+        traceNavigation("navigation back", failed = !result.success) { "success=${result.success}" }
+        ProfileSession.mark("screen", "back")
         screen = result.screen
         armPlayingCountryReturn()
         ensureBrowseRoot()
@@ -193,8 +194,9 @@ internal class WebRadioPresenter(
         } else {
             clearListReturn()
         }
-        DesktopTrace.event("navigation list", "success=${result.success}")
+        traceNavigation("navigation list", failed = !result.success) { "success=${result.success}" }
         screen = result.screen
+        ProfileSession.mark("screen", result.screen.javaClass.simpleName ?: "screen")
         refreshStations()
         syncListIdle()
     }
@@ -331,7 +333,7 @@ internal class WebRadioPresenter(
         // A hosted start can still be on the Source tiles. Online radio opens Web Radio from there.
         if (current is AppScreen.Tiles && current.title == "Source") {
             val result = engine.select("web-radio")
-            DesktopTrace.event("navigation select", "id=web-radio success=${result.success}")
+            traceNavigation("navigation select", failed = !result.success) { "id=web-radio success=${result.success}" }
             screen = result.screen
             return
         }
@@ -404,7 +406,7 @@ internal class WebRadioPresenter(
         if (!result.success) {
             return
         }
-        DesktopTrace.event("navigation list-idle", "station=$uuid")
+        traceNavigation("navigation list-idle") { "station=$uuid" }
         screen = result.screen
         refreshStations()
         syncListIdle()
@@ -424,6 +426,8 @@ internal class WebRadioPresenter(
      * Other screens leave the previous snapshot in place.
      * A station-list return whose directory is [StationCatalog.Status.Complete] and does not contain
      * [listReturnUuid] is released, so the list can use its normal initial position.
+     * When the screen is a station list, that snapshot is handed to the logo loader.
+     * Any other screen drops logo work that has not started.
      */
     private fun refreshStations() {
         val list = when (val current = screen) {
@@ -435,6 +439,29 @@ internal class WebRadioPresenter(
             stationSnapshot = engine.stationCatalog.snapshot(list)
             releaseUnresolvedListReturn()
         }
+        syncStationLogos()
+    }
+
+    /**
+     * Keep station-list logo retrieval on the list that is actually showing.
+     *
+     * A station list hands the current catalog snapshot to the loader without walking
+     * its stations. The loader examines that snapshot off this thread, including rows
+     * that are not on screen and rows that arrived in a later directory page. Leaving
+     * the list, or opening a station, drops work that has not started. The loader ignores
+     * a repeated snapshot for logos it has already finished or failed during this visit.
+     */
+    private fun syncStationLogos() {
+        val list = screen as? AppScreen.StationList
+        if (list == null) {
+            stationListLogos.endVisit()
+            return
+        }
+        val snapshot = stationSnapshot
+        if (snapshot.countryCode != list.countryCode) {
+            return
+        }
+        stationListLogos.syncVisit(snapshot)
     }
 
     /**
